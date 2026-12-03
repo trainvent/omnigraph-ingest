@@ -19,17 +19,17 @@ const PASSAGES: &str = "query source_passages($sources: [String]) { match { $s: 
 const MARK_GONE: &str = "query mark_gone($sources: [String], $at: DateTime) { update Source set { goneSince: $at } where slug in $sources }";
 const DELETE: &str = "query prune_sources($passages: [String], $tasks: [String], $sources: [String]) { delete Passage where slug in $passages delete Task where slug in $tasks delete Source where slug in $sources }";
 
-fn string<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
+pub(super) fn string<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
     row[key]
         .as_str()
         .ok_or_else(|| format!("graph row lacks {key}").into())
 }
-fn rows(value: &Value) -> Result<&Vec<Value>> {
+pub(super) fn rows(value: &Value) -> Result<&Vec<Value>> {
     value["rows"]
         .as_array()
         .ok_or_else(|| "graph query did not return rows".into())
 }
-fn query(
+pub(super) fn query(
     target: &str,
     branch: &str,
     snapshot: Option<&str>,

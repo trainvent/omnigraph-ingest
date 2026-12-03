@@ -152,6 +152,14 @@ Review `import-1/batches/*.jsonl` and `expected.json`. Then load the batches ont
 omnigraph load --data PRIVATE/import-1/batches/000-sources.jsonl --mode merge --branch review/import-1 ...
 ```
 
+Load the reported tasks through `tasks`, which reads the branch and writes a copy of the task batch in which every task already in the graph keeps its current status. The batch itself always says `unverified`, and a merge load writes every property it supplies, so loading it directly would undo a task someone has since checked:
+
+```sh
+omnigraph-ingest tasks --manifest PRIVATE/import-1/manifest.json \
+  --branch review/import-1 --output PRIVATE/import-1/reported-tasks.jsonl
+omnigraph load --data PRIVATE/import-1/reported-tasks.jsonl --mode merge --branch review/import-1 ...
+```
+
 After the load, remove what the new import no longer contains. Without `--apply`, `prune` only writes a plan:
 
 ```sh
@@ -161,7 +169,7 @@ omnigraph-ingest prune --manifest PRIVATE/import-1/manifest.json \
 
 Check the plan, especially relinks marked `content_changed` and the `mark_gone` entries. Then run the same command with `--apply`. `--apply` only runs with a credential that can change the review branch but can neither change `main` nor merge into it, so every cleanup stays reviewable. Every write is conditional on the previous commit and leaves a receipt in `prune-plan.writes/`. If a write's outcome is uncertain, the run stops; reconcile the branch before trying again. [ADR 1](docs/adr/0001-mark-gone-sources.md) explains these rules.
 
-Imported tasks get `status: unverified`: they record what a document said, not the current state of the work.
+New imported tasks get `status: unverified`: they record what a document said, not the current state of the work. A later import updates what the document reports and leaves the status alone.
 
 ## Check freshness
 
