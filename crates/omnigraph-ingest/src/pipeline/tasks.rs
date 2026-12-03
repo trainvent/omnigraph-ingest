@@ -1,14 +1,13 @@
-//! A reported-task batch always writes `status: unverified`, and a merge load
-//! writes every property a row supplies, so loading it as built would reset a
-//! task someone has since checked. `tasks` rewrites the batch so that a task
-//! already on the branch keeps its current status; what the document reports
-//! (`reportedStatus`, `reportedOn`, `details`) still updates.
+//! `prepare` writes every reported task as `status: unverified`, and a merge
+//! load writes every property a row supplies, so loading that file as built
+//! would reset a task someone has since checked. `tasks` rewrites it so that a
+//! task already on the branch keeps its current status; what the document
+//! reports (`reportedStatus`, `reportedOn`, `details`) still updates.
 
-use super::{Result, prune, write_bytes};
+use super::{Result, UNCHECKED_TASKS, prune, write_bytes};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
-const BATCH: &str = "batches/999-reported-tasks.jsonl";
 const LOOKUP: usize = 200;
 const STATUSES: &str = "query task_statuses($slugs: [String]) { match { $t: Task $t.slug in $slugs } return { $t.slug, $t.status } }";
 
@@ -38,7 +37,7 @@ pub fn run(manifest: &Path, branch: &str, target: &str, output: &Path) -> Result
     let input = manifest
         .parent()
         .ok_or("manifest has no import directory")?
-        .join(BATCH);
+        .join(UNCHECKED_TASKS);
     let mut rows = fs::read_to_string(&input)
         .map_err(|error| format!("cannot read {}: {error}", input.display()))?
         .lines()

@@ -146,13 +146,13 @@ omnigraph-ingest prepare --manifest PRIVATE/source-manifest.json --output PRIVAT
 
 `prepare` needs a new output directory. It runs `expand`, `extract` and `build`, and each of these can also be run on its own to inspect or retry a step (`omnigraph-ingest prepare --help`). Use `--ocr-root PREFIX` when Tesseract is installed under a different prefix. Use `extract --retry-empty` or `--retry-metadata` after you install better extractors.
 
-Review `import-1/batches/*.jsonl` and `expected.json`. Then load the batches onto a review branch in order: sources, then passages, then reported tasks.
+Review `import-1/batches/*.jsonl`, `reported-tasks-unchecked.jsonl` and `expected.json`. Then load the batches onto a review branch in order: sources, then passages.
 
 ```sh
 omnigraph load --data PRIVATE/import-1/batches/000-sources.jsonl --mode merge --branch review/import-1 ...
 ```
 
-Load the reported tasks through `tasks`, which reads the branch and writes a copy of the task batch in which every task already in the graph keeps its current status. The batch itself always says `unverified`, and a merge load writes every property it supplies, so loading it directly would undo a task someone has since checked:
+Then load the reported tasks through `tasks`, which reads the branch and writes a copy of `reported-tasks-unchecked.jsonl` in which every task already in the graph keeps its current status. That file always says `unverified`, so it stays outside `batches/`: a merge load writes every property it supplies and would undo a task someone has since checked.
 
 ```sh
 omnigraph-ingest tasks --manifest PRIVATE/import-1/manifest.json \

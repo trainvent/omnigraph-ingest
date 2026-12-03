@@ -324,8 +324,7 @@ fn preparation_deduplicates_passages_and_refuses_incomplete_or_changed_inputs() 
             .count(),
         1
     );
-    let rows =
-        fs::read_to_string(home.path().join("output/batches/999-reported-tasks.jsonl")).unwrap();
+    let rows = fs::read_to_string(home.path().join("output").join(UNCHECKED_TASKS)).unwrap();
     assert!(rows.contains("unverified") && rows.contains("2026-12-01"));
     validate_import(&manifest).unwrap();
     let mut incomplete = manifest.clone();

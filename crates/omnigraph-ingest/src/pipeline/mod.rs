@@ -32,6 +32,8 @@ pub const MAX_DEPTH: usize = 4;
 pub const MAX_ARCHIVE_MEMBERS: usize = 10_000;
 pub const MAX_XML_NODES: u32 = 1_000_000;
 pub const PASSAGE_CHARS: usize = 7000;
+/// Kept outside `batches/`: loading it directly would reset checked tasks.
+pub const UNCHECKED_TASKS: &str = "reported-tasks-unchecked.jsonl";
 const PIPELINE_HELP: &str = "Source pipeline:\n  expand --manifest SOURCE.json --output DIR\n  extract --manifest EXPANDED.json --output DIR [--ocr-root DIR] [--retry-empty] [--retry-metadata]\n  build --output DIR\n  prepare --manifest SOURCE.json --output DIR [--ocr-root DIR]\n  prune --manifest IMPORT.json --branch review/NAME --report PLAN.json [--target TARGET] [--apply]\n  tasks --manifest IMPORT.json --branch BRANCH --output TASKS.jsonl [--target TARGET]\nAll outputs are private. Prepare does not write to the graph; tasks only reads it, so a reported task keeps the status it has there. Prune applies only on review branches, with conditional writes and receipts.";
 
 #[derive(Clone, Serialize, Deserialize)]

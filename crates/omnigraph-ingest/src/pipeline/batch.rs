@@ -1,6 +1,6 @@
 use super::{
-    Extraction, ImportManifest, PASSAGE_CHARS, Result, digest, private_dir, read_json, redact,
-    timestamp, validate_import, verify, write_bytes, write_json,
+    Extraction, ImportManifest, PASSAGE_CHARS, Result, UNCHECKED_TASKS, digest, private_dir,
+    read_json, redact, timestamp, validate_import, verify, write_bytes, write_json,
 };
 use chrono::NaiveDate;
 use regex::Regex;
@@ -173,8 +173,9 @@ pub fn build(output: &Path) -> Result<()> {
         return Err("cannot build an incomplete extraction".into());
     }
     let destination = output.join("batches");
-    if destination.exists() {
-        return Err("batch directory already exists; use a fresh output directory".into());
+    let unchecked_tasks = output.join(UNCHECKED_TASKS);
+    if destination.exists() || unchecked_tasks.exists() {
+        return Err("batches already exist; use a fresh output directory".into());
     }
     private_dir(output)?;
     let temporary = tempfile::Builder::new()
@@ -295,13 +296,13 @@ pub fn build(output: &Path) -> Result<()> {
             .map(|(kind, from, to)| edge(kind, from, to)),
     );
     if !task_rows.is_empty() {
-        lines(
-            &temporary.path().join("999-reported-tasks.jsonl"),
-            &task_rows,
-        )?;
+        lines(&temporary.path().join(UNCHECKED_TASKS), &task_rows)?;
     }
     let result = json!({"projects":projects.len(),"sources":manifest.files.len(),"unique_contents":seen.len(),"passages":passage_rows.len()/2,"reported_tasks":tasks.rows.len(),"expected_passages":expected,"source_rows":sources.len()});
     write_json(&output.join("expected.json"), &result)?;
+    if !task_rows.is_empty() {
+        fs::rename(temporary.path().join(UNCHECKED_TASKS), &unchecked_tasks)?;
+    }
     fs::rename(temporary.path(), destination)?;
     println!("{result}");
     Ok(())
