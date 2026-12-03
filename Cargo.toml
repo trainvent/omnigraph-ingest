@@ -26,4 +26,4 @@ tempfile = "3.27.0"
 unicode-casefold = "0.2.0"
 unicode-normalization = "0.1.26"
 url = "2.5.9"
-zip = { version = "=9.0.3", default-features = false, features = ["bzip2", "deflate", "lzma"] }
+zip = { version = "=9.9.0", default-features = false, features = ["bzip2", "deflate", "lzma"] }
