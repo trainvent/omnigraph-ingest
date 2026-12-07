@@ -8,6 +8,10 @@ const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/rela
 const TEXT_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
 const TABLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
 const OFFICE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
+// A workbook can list one worksheet many times, and its cells can repeat one shared
+// string, so a small file can expand far past its members. Bound both.
+const MAX_WORKBOOK_READ_BYTES: u64 = 4 * MAX_MEMBER_BYTES;
+const WORKBOOK_TEXT_BOUND: &str = "workbook text exceeds extraction bound";
 
 pub fn xml(text: &str) -> Result<Document<'_>> {
     Ok(Document::parse_with_options(
@@ -98,6 +102,7 @@ pub fn extract(path: &Path, extension: &str) -> Result<String> {
         let document = xml(&workbook)?;
         let relationships = xml(&rels)?;
         let mut output = vec![];
+        let (mut read, mut written) = (0u64, 0u64);
         for sheet in document
             .descendants()
             .filter(|node| node.has_tag_name((SHEET_NS, "sheet")))
@@ -119,6 +124,10 @@ pub fn extract(path: &Path, extension: &str) -> Result<String> {
             let target =
                 relationship_target(relation.attribute("Target").ok_or("sheet has no target")?)?;
             let source = member_text(&mut archive, &target)?;
+            read += source.len() as u64;
+            if read > MAX_WORKBOOK_READ_BYTES {
+                return Err("workbook sheets exceed extraction read bound".into());
+            }
             let sheet_doc = xml(&source)?;
             output.push(format!(
                 "Sheet: {}",
@@ -156,6 +165,10 @@ pub fn extract(path: &Path, extension: &str) -> Result<String> {
                         .map(text)
                         .unwrap_or_default();
                     if !value.is_empty() || !formula.is_empty() {
+                        written += (value.len() + formula.len()) as u64;
+                        if written > MAX_MEMBER_BYTES {
+                            return Err(WORKBOOK_TEXT_BOUND.into());
+                        }
                         cells.push(format!(
                             "{}: {}{}",
                             cell.attribute("r").unwrap_or(""),
