@@ -17,7 +17,31 @@ const MIN_OCR_CONFIDENCE: f64 = 75.0;
 const IMAGE_FORMATS: &[&str] = &[".png", ".jpg", ".jpeg", ".webp", ".jpg777"];
 const TEXT_FORMATS: &[&str] = &[".md", ".txt", ".csv", ".py", ".json"];
 const OFFICE_FORMATS: &[&str] = &[".odt", ".ods", ".odg", ".docx", ".xlsx"];
-pub use super::redact::credential_subject;
+
+pub fn credential_message(message: &mail_parser::Message<'_>) -> bool {
+    let subject = message.subject().unwrap_or("");
+    redact::credential_email(subject, &message.body_text(0).unwrap_or_default())
+        || redact::credential_email(subject, &html(&message.body_html(0).unwrap_or_default()))
+}
+
+pub fn sanitize(data: &mut Extraction, extension: &str) {
+    if extension == ".eml"
+        && data
+            .units
+            .iter()
+            .any(|unit| redact::cached_credential_email(&unit.text))
+    {
+        data.units.clear();
+        data.method = "metadata_only".into();
+        data.credential_redactions += 1;
+    }
+    for unit in &mut data.units {
+        let (text, count) = redact::text(&unit.text);
+        unit.text = text;
+        data.credential_redactions += count;
+    }
+    data.units.retain(|unit| !unit.text.is_empty());
+}
 
 pub fn all(
     input: &Path,
@@ -66,12 +90,7 @@ pub fn all(
         } else {
             prior.expect("cache exists")
         };
-        for unit in &mut data.units {
-            let (text, count) = redact::text(&unit.text);
-            unit.text = text;
-            data.credential_redactions += count;
-        }
-        data.units.retain(|unit| !unit.text.is_empty());
+        sanitize(&mut data, &record.file.extension);
         write_json(&destination, &data)?;
         results.insert(record.hash().to_owned(), data);
         verify(record)?;
@@ -281,7 +300,7 @@ pub fn document(path: &Path, declared: &str, ocr_root: Option<&Path>) -> Result<
             parser = parser.header(header, HeaderForm::Text);
         }
         let message = parser.parse(&bytes).ok_or("invalid email")?;
-        if credential_subject(message.subject().unwrap_or("")) {
+        if credential_message(&message) {
             method = "metadata_only";
         } else {
             let mut parts = vec![];

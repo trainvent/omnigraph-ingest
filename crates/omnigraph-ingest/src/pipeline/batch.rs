@@ -239,13 +239,24 @@ pub fn build(output: &Path) -> Result<()> {
             .canonical_slug
             .as_deref()
             .ok_or("missing canonical source")?;
-        let data: Extraction = read_json(
+        let mut data: Extraction = read_json(
             &output
                 .join("extracted")
                 .join(format!("{}.json", record.hash())),
         )?;
         if data.method == "failed" || data.error.is_some() {
             return Err("cannot build failed cached extraction".into());
+        }
+        super::extract::sanitize(&mut data, &record.file.extension);
+        if record.file.extension == ".eml" && data.method == "metadata_only" {
+            let prefix = format!("{}!/", record.file.relative);
+            if manifest
+                .files
+                .iter()
+                .any(|child| child.file.relative.starts_with(&prefix))
+            {
+                return Err("cached inventory includes credential-email attachments; prepare a fresh output directory".into());
+            }
         }
         let mut ordinal = 0u32;
         for unit in data.units {

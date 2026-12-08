@@ -79,7 +79,7 @@ pub fn expand(input: &Path, output: &Path) -> Result<Expanded> {
                 .max_depth(MAX_DEPTH + 1)
                 .parse(&bytes)
                 .ok_or("invalid email")?;
-            if super::extract::credential_subject(message.subject().unwrap_or("")) {
+            if super::extract::credential_message(&message) {
                 expanded.archive_exclusions.push(json!({"container":parent.file.path,"reason":"credential-message attachments omitted"}));
                 continue;
             }

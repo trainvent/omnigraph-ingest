@@ -165,6 +165,133 @@ fn office_formats_preserve_paragraphs_values_formulas_and_sheet_relationships() 
 }
 
 #[test]
+fn authentication_email_with_generic_subject_omits_body() {
+    let message = b"Subject: Confirm Your Signup\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nYour one-time password is:\r\n\r\n12345678\r\n\r\nEnter this code to finish signing up.";
+    let data = extracted(".eml", message);
+    assert_eq!(data.method, "metadata_only");
+    assert!(data.units.is_empty());
+}
+
+#[test]
+fn authentication_body_html_links_and_ordinary_mail() {
+    for (content_type, body) in [
+        ("text/plain", "Your security code is: 123456"),
+        ("text/html", "<p>Your security code is:</p><p>123456</p>"),
+        (
+            "text/html",
+            "<p>Your security</p><p>code is:</p><p>123456</p>",
+        ),
+    ] {
+        let message = format!(
+            "Subject: Welcome\r\nContent-Type: {content_type}; charset=utf-8\r\n\r\n{body}"
+        );
+        assert!(extracted(".eml", message.as_bytes()).units.is_empty());
+    }
+    let ordinary =
+        b"Subject: Invoice\r\n\r\nInvoice code 123456; we discussed one-time password support.";
+    assert!(text(extracted(".eml", ordinary)).contains("Invoice code 123456"));
+    for parameter in [
+        "code=1234",
+        "newuseremail=synthetic-token",
+        "reset_token=synthetic-token",
+    ] {
+        let (safe, count) = redact::text(&format!("https://example.test/confirm?{parameter}"));
+        assert_eq!(count, 1);
+        assert!(!safe.contains(parameter));
+    }
+}
+
+#[test]
+fn cached_authentication_mail_cannot_reenter_batches() {
+    let home = workspace();
+    let message = b"Subject: Confirm Your Signup\r\n\r\nYour one-time password is: 12345678";
+    zip(
+        &home.path().join("Company/mail.zip"),
+        &[("signup.eml", message)],
+    );
+    let manifest = prepare(home.path());
+    let record = manifest
+        .files
+        .iter()
+        .find(|r| r.file.extension == ".eml")
+        .unwrap();
+    let output = home.path().join("output");
+    let cache = output
+        .join("extracted")
+        .join(format!("{}.json", record.hash()));
+    let unsafe_cache = Extraction {
+        units: vec![Unit {
+            text: String::from_utf8_lossy(message).into_owned(),
+            page: None,
+        }],
+        method: "text".into(),
+        credential_redactions: 0,
+        error: None,
+    };
+    write_json(&cache, &unsafe_cache).unwrap();
+    fs::remove_dir_all(output.join("batches")).unwrap();
+    if output.join(UNCHECKED_TASKS).exists() {
+        fs::remove_file(output.join(UNCHECKED_TASKS)).unwrap();
+    }
+    batch::build(&output).unwrap();
+    for entry in fs::read_dir(output.join("batches")).unwrap() {
+        assert!(
+            !fs::read_to_string(entry.unwrap().path())
+                .unwrap()
+                .contains("12345678")
+        );
+    }
+    extract::all(
+        &output.join("expanded-inventory.json"),
+        &output,
+        None,
+        false,
+        false,
+    )
+    .unwrap();
+    let sanitized: Extraction = read_json(&cache).unwrap();
+    assert!(sanitized.units.is_empty());
+    assert_eq!(sanitized.method, "metadata_only");
+}
+
+#[test]
+fn cached_credential_attachments_require_fresh_expansion() {
+    let home = workspace();
+    let message = b"Subject: report\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nOrdinary report\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=report.txt\r\n\r\nOrdinary attachment\r\n--x--\r\n";
+    fs::write(home.path().join("Company/report.eml"), message).unwrap();
+    let manifest = prepare(home.path());
+    let record = manifest
+        .files
+        .iter()
+        .find(|r| r.file.extension == ".eml")
+        .unwrap();
+    let output = home.path().join("output");
+    write_json(
+        &output
+            .join("extracted")
+            .join(format!("{}.json", record.hash())),
+        &Extraction {
+            units: vec![Unit {
+                text: "Subject: Confirm Your Signup\nYour one-time password is: 12345678".into(),
+                page: None,
+            }],
+            method: "text".into(),
+            credential_redactions: 0,
+            error: None,
+        },
+    )
+    .unwrap();
+    fs::remove_dir_all(output.join("batches")).unwrap();
+    assert!(
+        batch::build(&output)
+            .unwrap_err()
+            .to_string()
+            .contains("credential-email attachments")
+    );
+    assert!(!output.join("batches").exists());
+}
+
+#[test]
 fn private_artifacts_redaction_and_ocr_confidence() {
     let value =
         "sk_live_abcdefghijklmnopqrstuvwxyz AKIAABCDEFGHIJKLMNOP https://x/?token=abcdefghijk";
@@ -426,7 +553,9 @@ fn attached_messages_expand_but_credential_mail_attachments_do_not() {
     fs::write(home.path().join("Company/report.eml"), message).unwrap();
     fs::write(
         home.path().join("Company/code-mail.eml"),
-        String::from_utf8_lossy(message).replacen("Subject: report", "Subject: Password reset", 1),
+        String::from_utf8_lossy(message)
+            .replacen("Subject: report", "Subject: Welcome", 1)
+            .replacen("\r\nBody\r\n", "\r\nYour security code is: 123456\r\n", 1),
     )
     .unwrap();
     let expanded = archive::expand(&scan(home.path()), &home.path().join("output")).unwrap();
