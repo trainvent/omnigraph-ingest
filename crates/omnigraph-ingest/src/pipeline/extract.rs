@@ -14,6 +14,11 @@ use std::{
 
 const MIN_PDF_TEXT_CHARS: usize = 30;
 const MIN_OCR_CONFIDENCE: f64 = 75.0;
+// One document runs at most this many OCR passes (scanned PDF pages plus
+// embedded office images). Each pass renders and runs tesseract under the
+// process timeout, so without a cap a file of many near-empty pages or
+// embedded images keeps the machine busy for an unbounded time.
+pub(super) const MAX_OCR_PAGES: usize = 2000;
 const IMAGE_FORMATS: &[&str] = &[".png", ".jpg", ".jpeg", ".webp", ".jpg777"];
 const TEXT_FORMATS: &[&str] = &[".md", ".txt", ".csv", ".py", ".json"];
 const OFFICE_FORMATS: &[&str] = &[".odt", ".ods", ".odg", ".docx", ".xlsx"];
@@ -269,6 +274,18 @@ pub fn document(path: &Path, declared: &str, ocr_root: Option<&Path>) -> Result<
                 })
                 .map(|name| name.into_owned())
                 .collect::<Vec<_>>();
+            let image_members = names
+                .iter()
+                .filter(|name| {
+                    Path::new(name)
+                        .extension()
+                        .map(|value| format!(".{}", value.to_string_lossy().to_lowercase()))
+                        .is_some_and(|suffix| IMAGE_FORMATS.contains(&suffix.as_str()))
+                })
+                .count();
+            if image_members > MAX_OCR_PAGES {
+                return Err("document requires OCR beyond the per-document page limit".into());
+            }
             let temporary = tempfile::tempdir()?;
             for name in names {
                 let suffix = Path::new(&name)
@@ -367,6 +384,18 @@ pub fn document(path: &Path, declared: &str, ocr_root: Option<&Path>) -> Result<
         let mut pages: Vec<_> = output.split('\u{000c}').collect();
         if pages.last().is_some_and(|text| text.trim().is_empty()) {
             pages.pop();
+        }
+        let pages_needing_ocr = pages
+            .iter()
+            .filter(|page| {
+                page.chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_')
+                    .count()
+                    < MIN_PDF_TEXT_CHARS
+            })
+            .count();
+        if pages_needing_ocr > MAX_OCR_PAGES {
+            return Err("document requires OCR beyond the per-document page limit".into());
         }
         let temporary = tempfile::tempdir()?;
         for (index, page) in pages.into_iter().enumerate() {

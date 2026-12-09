@@ -572,3 +572,30 @@ fn attached_messages_expand_but_credential_mail_attachments_do_not() {
     );
     assert_eq!(expanded.archive_exclusions.len(), 1);
 }
+
+#[test]
+fn a_document_requiring_ocr_on_too_many_pages_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("many.docx");
+    // An empty-text .docx sends extraction down the embedded-image OCR path;
+    // one more image than the cap must be refused before any OCR runs.
+    let names: Vec<String> = (0..=extract::MAX_OCR_PAGES)
+        .map(|i| format!("word/media/img{i}.png"))
+        .collect();
+    let mut entries: Vec<(&str, &[u8])> = vec![(
+        "word/document.xml",
+        b"<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'></w:document>" as &[u8],
+    )];
+    for name in &names {
+        entries.push((name.as_str(), b"x" as &[u8]));
+    }
+    zip(&file, &entries);
+    let error = match extract::document(&file, ".docx", None) {
+        Ok(_) => panic!("expected the document to be refused"),
+        Err(error) => error.to_string(),
+    };
+    assert_eq!(
+        error,
+        "document requires OCR beyond the per-document page limit"
+    );
+}
