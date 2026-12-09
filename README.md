@@ -11,11 +11,12 @@ Nothing writes to the graph except `prune --apply`, and that refuses to run anyw
 
 ## Bound freshness reports
 
-Prepared version 0.4.3 adds report `version: 1` and a `binding` with
+Source-pinned version 0.4.3 adds report `version: 1` and a `binding` with
 `manifest_sha256`, the existing `policy_fingerprint`, and `project_map_sha256`.
 Fingerprints use SHA-256 over compact UTF-8 JSON with recursively sorted object
 keys, unchanged array order, integer numbers and unescaped Unicode. The manifest
-format remains version 2. Invalid manifests cannot produce a complete binding.
+format remains version 2. Matching builds from commit `2a4e847` are deployed on
+the managed workstation/server; no 0.4.3 release has been published. Invalid manifests cannot produce a complete binding.
 
 Workstation comparisons save a private sibling `REPORT.manifest.json` alongside
 `REPORT.json`. The server binds the supplied manifest; keep that exact file with
