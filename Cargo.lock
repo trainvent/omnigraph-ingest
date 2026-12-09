@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "omnigraph-ingest"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "omnigraph-ingest-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "omnigraph-ingest-server"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "omnigraph-ingest-core",
  "serde",
