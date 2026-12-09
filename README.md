@@ -9,6 +9,32 @@ Turn folders of documents into a searchable [Omnigraph](https://github.com/Moder
 
 Nothing writes to the graph except `prune --apply`, and that refuses to run anywhere but a `review/` branch. You load the batches yourself with `omnigraph load`.
 
+## Bound freshness reports
+
+Prepared version 0.4.3 adds report `version: 1` and a `binding` with
+`manifest_sha256`, the existing `policy_fingerprint`, and `project_map_sha256`.
+Fingerprints use SHA-256 over compact UTF-8 JSON with recursively sorted object
+keys, unchanged array order, integer numbers and unescaped Unicode. The manifest
+format remains version 2. Invalid manifests cannot produce a complete binding.
+
+Workstation comparisons save a private sibling `REPORT.manifest.json` alongside
+`REPORT.json`. The server binds the supplied manifest; keep that exact file with
+its report. Existing report fields remain available. Legacy reports without a
+binding cannot establish reusable freshness for the context client.
+
+Validate a saved pair against the workstation's current policy/map and recheck
+only the source files actually used as evidence:
+
+```sh
+omnigraph-ingest validate-manifest --manifest REPORT.manifest.json --source-path /absolute/source/file
+```
+
+This command neither scans roots nor reads/writes graph data. It requires the
+configured reviewed project map, matching workstation/roots and an unexpired
+manifest. Each selected file must still hash to its manifest observation. An
+inventory remains an observation at scan time, not proof that no new file has
+appeared since. Use matching workstation/server builds when upgrading.
+
 ## Two packages
 
 | Package | Runs on | Can |

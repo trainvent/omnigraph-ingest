@@ -15,7 +15,7 @@ use std::{
     process::{Command, ExitCode},
 };
 
-const HELP: &str = "Scan, import and check sources on a workstation. Checks never change the graph.\n\nomnigraph-ingest init [--target TARGET] [--graph GRAPH] [--root FOLDER]...\nomnigraph-ingest scan [--projects MAP.json] --output MANIFEST.json\nomnigraph-ingest (--project KEY | --all) [--projects MAP.json] [--target TARGET] [--output REPORT.json]\nomnigraph-ingest projects --output MAP.json\n\nWithout a project map, each top-level folder in a root is a project. `projects` writes that map for you to edit and set as project_map.\n\nPipeline commands: expand, extract, build, prepare, tasks, prune (use COMMAND --help).\nEvery command accepts --config FILE (default: $OMNIGRAPH_INGEST_CONFIG, then ~/.config/omnigraph-ingest/config.json).\nExit codes: 0 current, 1 changes found, 2 incomplete verification or error.";
+const HELP: &str = "Scan, import and check sources on a workstation. Checks never change the graph.\n\nomnigraph-ingest init [--target TARGET] [--graph GRAPH] [--root FOLDER]...\nomnigraph-ingest scan [--projects MAP.json] --output MANIFEST.json\nomnigraph-ingest (--project KEY | --all) [--projects MAP.json] [--target TARGET] [--output REPORT.json]\nomnigraph-ingest projects --output MAP.json\nomnigraph-ingest validate-manifest --manifest MANIFEST.json\n\nWithout a project map, each top-level folder in a root is a project. `projects` writes that map for you to edit and set as project_map.\n\nPipeline commands: expand, extract, build, prepare, tasks, prune (use COMMAND --help).\nEvery command accepts --config FILE (default: $OMNIGRAPH_INGEST_CONFIG, then ~/.config/omnigraph-ingest/config.json).\nExit codes: 0 current, 1 changes found, 2 incomplete verification or error.";
 
 struct Args {
     scan: bool,
@@ -123,6 +123,61 @@ fn write_projects(args: &[String], home: &Path) -> Result<u8, Box<dyn std::error
     Ok(0)
 }
 
+fn validate_manifest(args: &[String], home: &Path) -> Result<u8, Box<dyn std::error::Error>> {
+    let mut path = None;
+    let mut selected_paths = Vec::new();
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or("manifest validation flag needs a path")?;
+        match flag.as_str() {
+            "--manifest" if path.is_none() => path = Some(PathBuf::from(value)),
+            "--source-path" => selected_paths.push(PathBuf::from(value)),
+            _ => return Err("usage: omnigraph-ingest validate-manifest --manifest MANIFEST.json [--source-path PATH]...".into()),
+        }
+    }
+    let path = path.ok_or("--manifest is required")?;
+    let manifest: Manifest = serde_json::from_slice(&fs::read(path)?)?;
+    manifest.validate(config::policy(), now_ms(), DEFAULT_MAX_AGE_HOURS)?;
+    if manifest.home != home
+        || manifest.roots
+            != config::policy()
+                .folders
+                .iter()
+                .map(|root| home.join(root))
+                .collect::<Vec<_>>()
+    {
+        return Err("manifest belongs to another workstation or source-root set".into());
+    }
+    let map = config::get()
+        .project_map(home)
+        .ok_or("manifest reuse requires a configured reviewed project map")?;
+    let map: ProjectMap = serde_json::from_slice(&fs::read(map)?)?;
+    if report::canonical_fingerprint(&map)? != report::canonical_fingerprint(&manifest.projects)? {
+        return Err("manifest uses a different reviewed project map".into());
+    }
+    for path in &selected_paths {
+        let observed = manifest
+            .files
+            .iter()
+            .find(|file| &file.path == path)
+            .ok_or("selected source is absent from manifest")?;
+        let uri = url::Url::from_file_path(path).map_err(|_| "invalid selected source path")?;
+        omnigraph_ingest_core::check::checked_path(config::policy(), home, uri.as_str())?;
+        if observed.error.is_some()
+            || fs::symlink_metadata(path)?.file_type().is_symlink()
+            || observed.content_hash.as_deref()
+                != Some(&omnigraph_ingest_core::check::hash_file(path)?)
+        {
+            return Err("selected source changed or cannot be verified against manifest".into());
+        }
+    }
+    println!(
+        "{}",
+        json!({"valid":true,"binding":report::manifest_binding(&manifest)?,"checked_paths":selected_paths})
+    );
+    Ok(0)
+}
+
 fn split_config(args: Vec<String>) -> Result<(Option<PathBuf>, Vec<String>), String> {
     let mut config = None;
     let mut rest = Vec::new();
@@ -161,6 +216,9 @@ fn run() -> Result<u8, Box<dyn std::error::Error>> {
         println!("{HELP}");
         return Ok(0);
     }
+    if args.first().is_some_and(|arg| arg == "validate-manifest") {
+        return validate_manifest(&args[1..], &home);
+    }
     if args.first().is_some_and(|arg| arg == "projects") {
         return write_projects(&args[1..], &home);
     }
@@ -182,6 +240,11 @@ fn run() -> Result<u8, Box<dyn std::error::Error>> {
             .report_directory(&home)
             .join(format!("{now}.json"))
     });
+    let manifest_document = manifest
+        .as_ref()
+        .ok()
+        .map(serde_json::to_value)
+        .transpose()?;
     let document = report::build(
         manifest,
         || read_snapshot(&args.target),
@@ -190,10 +253,20 @@ fn run() -> Result<u8, Box<dyn std::error::Error>> {
         DEFAULT_MAX_AGE_HOURS,
         now,
     )?;
+    let paired_manifest = destination.with_extension("manifest.json");
+    if document.get("binding").is_some() {
+        if destination.exists() {
+            return Err("report destination already exists".into());
+        }
+        report::save_new(
+            &paired_manifest,
+            &manifest_document.ok_or("bound manifest is missing")?,
+        )?;
+    }
     report::save_new(&destination, &document)?;
     println!(
         "{}",
-        json!({"status":document["status"],"projects":document["projects"],"report":destination})
+        json!({"status":document["status"],"projects":document["projects"],"report":destination,"manifest":if document.get("binding").is_some() {Some(paired_manifest)} else {None}})
     );
     Ok(report::exit_code(&document))
 }

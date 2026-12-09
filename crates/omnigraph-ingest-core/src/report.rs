@@ -3,8 +3,9 @@ use crate::{
     manifest::Manifest,
     policy::Policy,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -19,6 +20,52 @@ pub const SOURCE_QUERY: &str = r#"query freshness_sources() {
            $s.goneSince as gone_since, $s.bytes as bytes }
 }"#;
 const COVERAGE: &str = "Physical file manifest from the workstation. Existing archive members follow their enclosing file hash; archives are not re-extracted. Content claims and previously missed archive members are not verified.";
+
+pub const FORMAT_VERSION: u32 = 1;
+
+pub fn canonical_fingerprint(value: &impl Serialize) -> Result<String, String> {
+    fn encode(value: &Value) -> Result<String, String> {
+        Ok(match value {
+            Value::Object(object) => {
+                let mut keys: Vec<_> = object.keys().collect();
+                keys.sort();
+                let pairs = keys
+                    .into_iter()
+                    .map(|key| {
+                        Ok(format!(
+                            "{}:{}",
+                            serde_json::to_string(key).map_err(|e| e.to_string())?,
+                            encode(&object[key])?
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                format!("{{{}}}", pairs.join(","))
+            }
+            Value::Array(values) => format!(
+                "[{}]",
+                values
+                    .iter()
+                    .map(encode)
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join(",")
+            ),
+            Value::Number(number) if !number.is_i64() && !number.is_u64() => {
+                return Err("fingerprints require integer JSON numbers".into());
+            }
+            _ => value.to_string(),
+        })
+    }
+    let value = serde_json::to_value(value).map_err(|error| error.to_string())?;
+    Ok(crate::hex(&Sha256::digest(encode(&value)?.as_bytes())))
+}
+
+pub fn manifest_binding(manifest: &Manifest) -> Result<Value, String> {
+    Ok(json!({
+        "manifest_sha256": canonical_fingerprint(manifest)?,
+        "policy_fingerprint": manifest.policy_fingerprint,
+        "project_map_sha256": canonical_fingerprint(&manifest.projects)?,
+    }))
+}
 
 #[derive(Deserialize)]
 pub struct Snapshot {
@@ -42,7 +89,7 @@ pub fn build(
     }) {
         Err(reason) => {
             return Ok(
-                json!({"checked_at_unix_ms":now,"status":"unverified","manifest_status":"missing_invalid_or_overdue","reason":reason,"projects":{}}),
+                json!({"version":FORMAT_VERSION,"checked_at_unix_ms":now,"status":"unverified","manifest_status":"missing_invalid_or_overdue","reason":reason,"projects":{}}),
             );
         }
         Ok(manifest) => manifest,
@@ -58,13 +105,14 @@ pub fn build(
             "project {selected} has no reviewed inventory mapping"
         ));
     }
+    let binding = manifest_binding(&manifest)?;
     Ok(match snapshot() {
         Err(error) => {
-            json!({"checked_at_unix_ms":now,"status":"unverified","manifest_status":"current","reason":error,"projects":{}})
+            json!({"version":FORMAT_VERSION,"checked_at_unix_ms":now,"status":"unverified","manifest_status":"current","binding":binding,"reason":error,"projects":{}})
         }
         Ok(snapshot) => {
             let report = check_manifest(snapshot.rows, &manifest, policy, project);
-            json!({"checked_at_unix_ms":now,"manifest_started_at_unix_ms":manifest.scan_started_at_unix_ms,"manifest_finished_at_unix_ms":manifest.scan_finished_at_unix_ms,"manifest_status":"current","graph_commit_id":snapshot.graph_commit_id,
+            json!({"version":FORMAT_VERSION,"checked_at_unix_ms":now,"manifest_started_at_unix_ms":manifest.scan_started_at_unix_ms,"manifest_finished_at_unix_ms":manifest.scan_finished_at_unix_ms,"manifest_status":"current","binding":binding,"graph_commit_id":snapshot.graph_commit_id,
                 "coverage":COVERAGE,
                 "status":report.status,"projects":report.projects,"sources":report.sources,"unindexed_files":report.unindexed_files,"inventory":report.inventory})
         }
@@ -106,4 +154,35 @@ pub fn save_new(path: &Path, document: &Value) -> Result<(), Box<dyn std::error:
     serde_json::to_writer_pretty(&mut file, document)?;
     file.write_all(b"\n")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_hash_preserves_unicode_arrays_and_large_integer_values() {
+        let value = json!({"é":"Grüße\n", "z":[null,true,18446744073709551615u64]});
+        assert_eq!(
+            canonical_fingerprint(&value).unwrap(),
+            "f638517bb9267d1b565a61971130fa78783732792bc734b5642b7f766322ab01"
+        );
+        assert!(canonical_fingerprint(&json!({"x":1.5})).is_err());
+    }
+
+    #[test]
+    fn invalid_manifest_report_is_versioned_without_a_binding() {
+        let report = build(
+            Err("missing manifest".into()),
+            || unreachable!(),
+            &crate::policy::test_policy(),
+            None,
+            36,
+            100,
+        )
+        .unwrap();
+        assert_eq!(report["version"], FORMAT_VERSION);
+        assert_eq!(report["status"], "unverified");
+        assert!(report.get("binding").is_none());
+    }
 }

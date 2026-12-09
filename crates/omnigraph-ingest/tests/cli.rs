@@ -617,3 +617,68 @@ fn missing_config_points_to_init() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("omnigraph-ingest init"));
 }
+
+#[test]
+fn report_has_a_bound_private_manifest_and_validator_rechecks_selected_bytes() {
+    let workspace = Workspace::new();
+    let home = &workspace.directory;
+    let source = home.join("Company/current.md");
+    fs::write(&source, "current evidence").unwrap();
+    let mut config: Value = serde_json::from_str(include_str!("fixtures/config.json")).unwrap();
+    config["project_map"] = json!(home.join("projects.json"));
+    let config_path = home.join("configured.json");
+    fs::write(&config_path, config.to_string()).unwrap();
+    let report_path = home.join("bound-report.json");
+    let output = ingest()
+        .args(["--config"])
+        .arg(&config_path)
+        .args(["--all", "--output"])
+        .arg(&report_path)
+        .env("HOME", home)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                home.join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    let manifest_path = report_path.with_extension("manifest.json");
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    assert_eq!(report["version"], 1);
+    assert_eq!(
+        report["binding"]["manifest_sha256"],
+        omnigraph_ingest_core::report::canonical_fingerprint(&manifest).unwrap()
+    );
+    assert_eq!(
+        fs::metadata(&manifest_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let validate = || {
+        ingest()
+            .arg("--config")
+            .arg(&config_path)
+            .args(["validate-manifest", "--manifest"])
+            .arg(&manifest_path)
+            .arg("--source-path")
+            .arg(&source)
+            .env("HOME", home)
+            .output()
+            .unwrap()
+    };
+    assert!(validate().status.success());
+    fs::write(&source, "changed after scan").unwrap();
+    assert!(!validate().status.success());
+    fs::write(&source, "current evidence").unwrap();
+    fs::write(home.join("projects.json"), "{\"rules\":[]}").unwrap();
+    assert!(!validate().status.success());
+}

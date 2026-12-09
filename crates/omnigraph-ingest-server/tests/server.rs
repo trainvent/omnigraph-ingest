@@ -197,3 +197,24 @@ fn existing_report_is_never_overwritten() {
         b"keep me"
     );
 }
+
+#[test]
+fn reports_bind_the_exact_manifest_and_reviewed_map() {
+    let workspace = Workspace::new();
+    let path = workspace.manifest();
+    let (_, document) = workspace.compare(&path, "bound-report.json");
+    let manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(document["version"], 1);
+    assert_eq!(
+        document["binding"]["manifest_sha256"],
+        omnigraph_ingest_core::report::canonical_fingerprint(&manifest).unwrap()
+    );
+    assert_eq!(
+        document["binding"]["project_map_sha256"],
+        omnigraph_ingest_core::report::canonical_fingerprint(&manifest["projects"]).unwrap()
+    );
+    assert_eq!(
+        document["binding"]["policy_fingerprint"],
+        manifest["policy_fingerprint"]
+    );
+}
