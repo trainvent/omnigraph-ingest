@@ -108,8 +108,14 @@ pub struct Extraction {
     pub units: Vec<Unit>,
     pub method: String,
     pub credential_redactions: usize,
+    /// OCR passes this extraction took from its source's page limit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ocr_passes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 pub fn digest(bytes: &[u8]) -> String {

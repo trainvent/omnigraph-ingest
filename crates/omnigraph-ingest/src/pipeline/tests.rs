@@ -226,6 +226,7 @@ fn cached_authentication_mail_cannot_reenter_batches() {
         }],
         method: "text".into(),
         credential_redactions: 0,
+        ocr_passes: 0,
         error: None,
     };
     write_json(&cache, &unsafe_cache).unwrap();
@@ -277,6 +278,7 @@ fn cached_credential_attachments_require_fresh_expansion() {
             }],
             method: "text".into(),
             credential_redactions: 0,
+            ocr_passes: 0,
             error: None,
         },
     )
@@ -596,6 +598,85 @@ fn a_document_requiring_ocr_on_too_many_pages_is_refused() {
     };
     assert_eq!(
         error,
-        "document requires OCR beyond the per-document page limit"
+        "document requires OCR beyond the page limit of its source"
     );
+}
+
+#[test]
+fn archive_members_share_their_source_ocr_page_limit() {
+    // A fake tesseract that records each pass.
+    let tools = tempfile::tempdir().unwrap();
+    let passes = tools.path().join("passes");
+    let tesseract = tools.path().join("usr/bin/tesseract");
+    fs::create_dir_all(tesseract.parent().unwrap()).unwrap();
+    fs::write(
+        &tesseract,
+        format!(
+            "#!/bin/sh\necho pass >> '{}'\nprintf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext\\n5\\t1\\t1\\t1\\t1\\t1\\t0\\t0\\t1\\t1\\t90\\tword\\n'\n",
+            passes.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(
+        &tesseract,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    // One archive of one more distinct image than the limit, beside one image
+    // file that is a source of its own.
+    let home = workspace();
+    let folder = home.path().join(&crate::config::policy().folders[0]);
+    let images: Vec<(String, String)> = (0..=extract::MAX_OCR_PAGES)
+        .map(|i| (format!("scan/page{i}.png"), format!("page {i}")))
+        .collect();
+    let entries: Vec<(&str, &[u8])> = images
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_bytes()))
+        .collect();
+    zip(&folder.join("scans.zip"), &entries);
+    fs::write(folder.join("photo.png"), b"a separate photo").unwrap();
+    let output = home.path().join("output");
+    archive::expand(&scan(home.path()), &output).unwrap();
+    let result = extract::all(
+        &output.join("expanded-inventory.json"),
+        &output,
+        Some(tools.path()),
+        false,
+        false,
+    );
+    assert!(result.is_err(), "the refused member must fail the run");
+    // The archive spends its whole limit and no more; the separate image has
+    // its own.
+    let ran = fs::read_to_string(&passes).unwrap().lines().count();
+    assert_eq!(ran, extract::MAX_OCR_PAGES + 1);
+    let manifest: ImportManifest = read_json(&output.join("manifest.json")).unwrap();
+    let archive = manifest
+        .files
+        .iter()
+        .find(|record| record.file.relative.ends_with("scans.zip"))
+        .unwrap();
+    let failed: Vec<_> = manifest
+        .files
+        .iter()
+        .filter(|record| record.extraction.as_deref() == Some("failed"))
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0]
+            .file
+            .relative
+            .starts_with(&format!("{}!/", archive.file.relative))
+    );
+    // A second run counts the cached passes against the archive, so the
+    // refused member stays refused and nothing more runs.
+    let again = extract::all(
+        &output.join("expanded-inventory.json"),
+        &output,
+        Some(tools.path()),
+        false,
+        false,
+    );
+    assert!(again.is_err(), "the limit must hold across runs");
+    let ran = fs::read_to_string(&passes).unwrap().lines().count();
+    assert_eq!(ran, extract::MAX_OCR_PAGES + 1);
 }

@@ -1,6 +1,6 @@
 use super::{
-    Expanded, Extraction, ImportManifest, MAX_MEMBER_BYTES, Result, Unit, office, private_dir,
-    process, read_json, redact, validate_expanded, verify, write_json,
+    Expanded, Extraction, ImportManifest, MAX_MEMBER_BYTES, Record, Result, Unit, office,
+    private_dir, process, read_json, redact, validate_expanded, verify, write_json,
 };
 use mail_parser::{HeaderForm, MessageParser};
 use serde_json::json;
@@ -14,11 +14,36 @@ use std::{
 
 const MIN_PDF_TEXT_CHARS: usize = 30;
 const MIN_OCR_CONFIDENCE: f64 = 75.0;
-// One document runs at most this many OCR passes (scanned PDF pages plus
-// embedded office images). Each pass renders and runs tesseract under the
-// process timeout, so without a cap a file of many near-empty pages or
-// embedded images keeps the machine busy for an unbounded time.
+// One source runs at most this many OCR passes (scanned PDF pages, embedded
+// office images and image files), shared by every archive member expanded from
+// it. Each pass renders and runs tesseract under the process timeout, so
+// without a cap a file of many near-empty pages or images keeps the machine
+// busy for an unbounded time.
 pub(super) const MAX_OCR_PAGES: usize = 2000;
+const OCR_LIMIT: &str = "document requires OCR beyond the page limit of its source";
+
+/// Take `passes` OCR passes from `budget` before running any, or refuse.
+fn spend_ocr(budget: &mut usize, passes: usize) -> Result<()> {
+    *budget = budget.checked_sub(passes).ok_or(OCR_LIMIT)?;
+    Ok(())
+}
+
+/// The top-level source a record was expanded from: an archive member's
+/// container is its parent's origin, and a first-level member's container is
+/// the source file's own path.
+fn source_key(record: &Record, parents: &BTreeMap<&str, &str>) -> String {
+    let Some(mut key) = record.container.as_deref() else {
+        return record.file.path.to_string_lossy().into_owned();
+    };
+    // Origins are unique, so the chain is at most as long as the file list.
+    for _ in 0..parents.len() {
+        match parents.get(key) {
+            Some(parent) => key = parent,
+            None => break,
+        }
+    }
+    key.to_owned()
+}
 const IMAGE_FORMATS: &[&str] = &[".png", ".jpg", ".jpeg", ".webp", ".jpg777"];
 const TEXT_FORMATS: &[&str] = &[".md", ".txt", ".csv", ".py", ".json"];
 const OFFICE_FORMATS: &[&str] = &[".odt", ".ods", ".odg", ".docx", ".xlsx"];
@@ -63,12 +88,22 @@ pub fn all(
     let mut files = expanded.files.clone();
     let mut canonical = BTreeMap::new();
     let mut results = BTreeMap::new();
+    let parents: BTreeMap<&str, &str> = expanded
+        .files
+        .iter()
+        .filter_map(|record| Some((record.origin.as_deref()?, record.container.as_deref()?)))
+        .collect();
+    let mut ocr_budgets = BTreeMap::<String, usize>::new();
+    // Cached extractions first: each still spends the OCR passes it took from
+    // its source, so the limit holds across runs and a member refused once
+    // stays refused, whatever its place among the cached ones.
+    let mut pending = std::collections::BTreeSet::new();
     for record in &files {
         verify(record)?;
         canonical
             .entry(record.hash().to_owned())
             .or_insert_with(|| record.slug().to_owned());
-        if results.contains_key(record.hash()) {
+        if results.contains_key(record.hash()) || pending.contains(&record.hash()) {
             continue;
         }
         let destination = cache.join(format!("{}.json", record.hash()));
@@ -82,21 +117,38 @@ pub fn all(
                 || retry_empty && old.method == "empty"
                 || retry_metadata && old.method == "metadata_only"
         });
-        let mut data = if redo {
-            match document(&record.file.path, &record.file.extension, ocr_root) {
+        let Some(mut data) = prior.filter(|_| !redo) else {
+            pending.insert(record.hash());
+            continue;
+        };
+        let budget = ocr_budgets
+            .entry(source_key(record, &parents))
+            .or_insert(MAX_OCR_PAGES);
+        *budget = budget.saturating_sub(data.ocr_passes);
+        sanitize(&mut data, &record.file.extension);
+        write_json(&destination, &data)?;
+        results.insert(record.hash().to_owned(), data);
+    }
+    for record in &files {
+        if results.contains_key(record.hash()) || !pending.contains(&record.hash()) {
+            continue;
+        }
+        let budget = ocr_budgets
+            .entry(source_key(record, &parents))
+            .or_insert(MAX_OCR_PAGES);
+        let mut data =
+            match document_within(&record.file.path, &record.file.extension, ocr_root, budget) {
                 Ok(data) => data,
                 Err(error) => Extraction {
                     units: vec![],
                     method: "failed".into(),
                     credential_redactions: 0,
+                    ocr_passes: 0,
                     error: Some(error.to_string()),
                 },
-            }
-        } else {
-            prior.expect("cache exists")
-        };
+            };
         sanitize(&mut data, &record.file.extension);
-        write_json(&destination, &data)?;
+        write_json(&cache.join(format!("{}.json", record.hash())), &data)?;
         results.insert(record.hash().to_owned(), data);
         verify(record)?;
     }
@@ -232,7 +284,21 @@ pub fn parse_ocr(output: &str) -> Result<String> {
         .join("\n"))
 }
 
+/// [`document_within`] a source of its own, with the whole OCR page limit.
+#[cfg(test)]
 pub fn document(path: &Path, declared: &str, ocr_root: Option<&Path>) -> Result<Extraction> {
+    document_within(path, declared, ocr_root, &mut MAX_OCR_PAGES.clone())
+}
+
+/// Extract one document, taking its OCR passes from `budget`, the passes its
+/// source has left, and recording how many it took.
+fn document_within(
+    path: &Path,
+    declared: &str,
+    ocr_root: Option<&Path>,
+    budget: &mut usize,
+) -> Result<Extraction> {
+    let available = *budget;
     let mut header = vec![0; 512];
     let read = File::open(path)?.read(&mut header)?;
     header.truncate(read);
@@ -283,9 +349,7 @@ pub fn document(path: &Path, declared: &str, ocr_root: Option<&Path>) -> Result<
                         .is_some_and(|suffix| IMAGE_FORMATS.contains(&suffix.as_str()))
                 })
                 .count();
-            if image_members > MAX_OCR_PAGES {
-                return Err("document requires OCR beyond the per-document page limit".into());
-            }
+            spend_ocr(budget, image_members)?;
             let temporary = tempfile::tempdir()?;
             for name in names {
                 let suffix = Path::new(&name)
@@ -394,9 +458,7 @@ pub fn document(path: &Path, declared: &str, ocr_root: Option<&Path>) -> Result<
                     < MIN_PDF_TEXT_CHARS
             })
             .count();
-        if pages_needing_ocr > MAX_OCR_PAGES {
-            return Err("document requires OCR beyond the per-document page limit".into());
-        }
+        spend_ocr(budget, pages_needing_ocr)?;
         let temporary = tempfile::tempdir()?;
         for (index, page) in pages.into_iter().enumerate() {
             let mut text = page.to_owned();
@@ -435,6 +497,7 @@ pub fn document(path: &Path, declared: &str, ocr_root: Option<&Path>) -> Result<
             });
         }
     } else if IMAGE_FORMATS.contains(&extension) {
+        spend_ocr(budget, 1)?;
         units.push(Unit {
             text: ocr(path, ocr_root)?,
             page: None,
@@ -461,6 +524,7 @@ pub fn document(path: &Path, declared: &str, ocr_root: Option<&Path>) -> Result<
         units,
         method: method.into(),
         credential_redactions: redactions,
+        ocr_passes: available - *budget,
         error: None,
     })
 }
