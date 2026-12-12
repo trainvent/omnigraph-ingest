@@ -572,3 +572,73 @@ fn attached_messages_expand_but_credential_mail_attachments_do_not() {
     );
     assert_eq!(expanded.archive_exclusions.len(), 1);
 }
+
+#[test]
+fn workbook_expansion_is_bounded_while_building_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let head = "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetData><row>";
+    let workbook = |sheets: usize| {
+        format!(
+            "<workbook xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'><sheets>{}</sheets></workbook>",
+            "<sheet name='S' r:id='r1'/>".repeat(sheets)
+        )
+    };
+    let rels =
+        b"<Relationships><Relationship Id='r1' Target='worksheets/sheet1.xml'/></Relationships>";
+    // 100 cells that each repeat one 1 MiB shared string.
+    let shared = format!(
+        "<sst xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><si><t>{}</t></si></sst>",
+        "a".repeat(1 << 20)
+    );
+    let cells = format!(
+        "{head}{}</row></sheetData></worksheet>",
+        "<c t='s'><v>0</v></c>".repeat(100)
+    );
+    let file = dir.path().join("strings.xlsx");
+    zip(
+        &file,
+        &[
+            ("xl/workbook.xml", workbook(1).as_bytes()),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/sharedStrings.xml", shared.as_bytes()),
+            ("xl/worksheets/sheet1.xml", cells.as_bytes()),
+        ],
+    );
+    let error = office::extract(&file, ".xlsx").unwrap_err().to_string();
+    assert_eq!(error, "workbook text exceeds extraction bound");
+    // One 1 MiB worksheet listed 300 times.
+    let padding = format!(
+        "{head}</row><!--{}--></sheetData></worksheet>",
+        "x".repeat(1 << 20)
+    );
+    let file = dir.path().join("sheets.xlsx");
+    zip(
+        &file,
+        &[
+            ("xl/workbook.xml", workbook(300).as_bytes()),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/worksheets/sheet1.xml", padding.as_bytes()),
+        ],
+    );
+    let error = office::extract(&file, ".xlsx").unwrap_err().to_string();
+    assert_eq!(error, "workbook sheets exceed extraction read bound");
+    // Cells whose references, not values, carry the text: a 20 MiB worksheet of
+    // 4000-character references listed 4 times stays inside the read bound but
+    // would build about 80 MiB of text from one-byte values.
+    let cell = format!("<c r='{}'><v>1</v></c>", "A".repeat(4000));
+    let references = format!(
+        "{head}{}</row></sheetData></worksheet>",
+        cell.repeat((20 << 20) / cell.len())
+    );
+    let file = dir.path().join("references.xlsx");
+    zip(
+        &file,
+        &[
+            ("xl/workbook.xml", workbook(4).as_bytes()),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/worksheets/sheet1.xml", references.as_bytes()),
+        ],
+    );
+    let error = office::extract(&file, ".xlsx").unwrap_err().to_string();
+    assert_eq!(error, "workbook text exceeds extraction bound");
+}
