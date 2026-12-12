@@ -493,4 +493,23 @@ fn workbook_expansion_is_bounded_while_building_text() {
     );
     let error = office::extract(&file, ".xlsx").unwrap_err().to_string();
     assert_eq!(error, "workbook sheets exceed extraction read bound");
+    // Cells whose references, not values, carry the text: a 20 MiB worksheet of
+    // 4000-character references listed 4 times stays inside the read bound but
+    // would build about 80 MiB of text from one-byte values.
+    let cell = format!("<c r='{}'><v>1</v></c>", "A".repeat(4000));
+    let references = format!(
+        "{head}{}</row></sheetData></worksheet>",
+        cell.repeat((20 << 20) / cell.len())
+    );
+    let file = dir.path().join("references.xlsx");
+    zip(
+        &file,
+        &[
+            ("xl/workbook.xml", workbook(4).as_bytes()),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/worksheets/sheet1.xml", references.as_bytes()),
+        ],
+    );
+    let error = office::extract(&file, ".xlsx").unwrap_err().to_string();
+    assert_eq!(error, "workbook text exceeds extraction bound");
 }

@@ -13,6 +13,16 @@ const OFFICE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 const MAX_WORKBOOK_READ_BYTES: u64 = 4 * MAX_MEMBER_BYTES;
 const WORKBOOK_TEXT_BOUND: &str = "workbook text exceeds extraction bound";
 
+/// Add `bytes` of workbook output to `written`, refusing once the text would pass the
+/// bound `document` applies, so it is never built past it.
+fn account_text(written: &mut u64, bytes: usize) -> Result<()> {
+    *written += bytes as u64;
+    if *written > MAX_MEMBER_BYTES {
+        return Err(WORKBOOK_TEXT_BOUND.into());
+    }
+    Ok(())
+}
+
 pub fn xml(text: &str) -> Result<Document<'_>> {
     Ok(Document::parse_with_options(
         text,
@@ -129,10 +139,9 @@ pub fn extract(path: &Path, extension: &str) -> Result<String> {
                 return Err("workbook sheets exceed extraction read bound".into());
             }
             let sheet_doc = xml(&source)?;
-            output.push(format!(
-                "Sheet: {}",
-                sheet.attribute("name").unwrap_or(&target)
-            ));
+            let header = format!("Sheet: {}", sheet.attribute("name").unwrap_or(&target));
+            account_text(&mut written, usize::from(!output.is_empty()) + header.len())?;
+            output.push(header);
             for row in sheet_doc
                 .descendants()
                 .filter(|node| node.has_tag_name((SHEET_NS, "row")))
@@ -165,13 +174,23 @@ pub fn extract(path: &Path, extension: &str) -> Result<String> {
                         .map(text)
                         .unwrap_or_default();
                     if !value.is_empty() || !formula.is_empty() {
-                        written += (value.len() + formula.len()) as u64;
-                        if written > MAX_MEMBER_BYTES {
-                            return Err(WORKBOOK_TEXT_BOUND.into());
-                        }
+                        let reference = cell.attribute("r").unwrap_or("");
+                        // Count the whole cell as it will appear: its reference, value,
+                        // formula and the separator before it (the row's newline for
+                        // the first cell, " | " after that), before building it.
+                        let formula_len = if formula.is_empty() {
+                            0
+                        } else {
+                            " [formula: ]".len() + formula.len()
+                        };
+                        let separator = if cells.is_empty() { 1 } else { 3 };
+                        account_text(
+                            &mut written,
+                            separator + reference.len() + ": ".len() + value.len() + formula_len,
+                        )?;
                         cells.push(format!(
                             "{}: {}{}",
-                            cell.attribute("r").unwrap_or(""),
+                            reference,
                             value,
                             if formula.is_empty() {
                                 String::new()
@@ -186,7 +205,9 @@ pub fn extract(path: &Path, extension: &str) -> Result<String> {
                 }
             }
         }
-        return Ok(output.join("\n"));
+        let output = output.join("\n");
+        debug_assert_eq!(written, output.len() as u64, "workbook text accounting");
+        return Ok(output);
     }
     let source = member_text(&mut archive, "content.xml")?;
     let document = xml(&source)?;
