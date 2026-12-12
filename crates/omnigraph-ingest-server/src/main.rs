@@ -98,7 +98,27 @@ fn load_config(explicit: Option<PathBuf>, home: &Path) -> Result<Config, String>
         .policy
         .validate()
         .map_err(|error| format!("{}: {error}", path.display()))?;
+    validate_graph_name(&config.graph).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(config)
+}
+
+// The graph name is interpolated into the request path (`/graphs/{graph}/query`).
+// `Url::set_path` does not percent-encode `/`, so an unchecked name could add
+// path segments or traverse. Restrict it to a single safe path segment.
+fn validate_graph_name(graph: &str) -> Result<(), String> {
+    if graph.is_empty() {
+        return Err("graph name must not be empty".into());
+    }
+    if graph == "." || graph == ".." {
+        return Err("graph name must not be a relative path segment".into());
+    }
+    if !graph
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("graph name must contain only letters, digits, '-', '_' or '.'".into());
+    }
+    Ok(())
 }
 
 fn read_snapshot(config: &Config, home: &Path) -> Result<Snapshot, Box<dyn std::error::Error>> {
@@ -193,6 +213,39 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("{error}");
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_graph_name;
+
+    #[test]
+    fn ordinary_graph_names_are_accepted() {
+        for name in ["workstations", "team-a", "graph_1", "v0.4", "A.B-c_2"] {
+            assert!(validate_graph_name(name).is_ok(), "{name} should be valid");
+        }
+    }
+
+    #[test]
+    fn names_that_could_alter_the_request_path_are_rejected() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "../admin",
+            "graph/query",
+            "has space",
+            "query?x=1",
+            "frag#ment",
+            "pct%2e",
+        ] {
+            assert!(
+                validate_graph_name(name).is_err(),
+                "{name} should be rejected"
+            );
         }
     }
 }
