@@ -9,14 +9,58 @@ Turn folders of documents into a searchable [Omnigraph](https://github.com/Moder
 
 Nothing writes to the graph except `prune --apply`, and that refuses to run anywhere but a `review/` branch. You load the batches yourself with `omnigraph load`.
 
+## Incremental imports and review
+
+The full CLI can compare private files without calling Omnigraph. Use a
+complete JSONL export from the base of the import and a directory produced
+by `prepare`. Register the projects first. Keep the files in an owner-only
+directory. The example uses a fresh destination for each output.
+
+```sh
+omnigraph-ingest delta --prepared PRIVATE/prepared --before PRIVATE/before.jsonl --output PRIVATE/delta.jsonl
+```
+
+The delta contains changed or new rows in merge-load order. It includes
+reported tasks with existing statuses taken from the export. Capture times
+alone never produce a change. The output must be new and can be empty.
+Use this file in place of loading all batches and running `tasks` separately.
+Even an empty delta may need cleanup. Preview removals with `prune` before
+applying them on the review branch.
+
+After loading and cleanup, export the review to `after.jsonl`. Check the
+active file sources, prepared content, passage counts, task links and
+previously checked task statuses against the export.
+
+```sh
+omnigraph-ingest verify-review --prepared PRIVATE/prepared --after PRIVATE/after.jsonl --before PRIVATE/before.jsonl
+```
+
+For a historical snapshot, pass the directory produced by `verify-history`
+as `--prepared` and omit `--before`. This checks source coverage and the
+presence of reported tasks without asserting a previous task status.
+
+For a new review from a single delivery, save the full JSON branch diff
+against its target and the corresponding prune plan. Supply both commit IDs
+from the caller's independent checks.
+
+```sh
+omnigraph-ingest verify-review --delta PRIVATE/delta.jsonl --plan PRIVATE/plan.json --diff PRIVATE/diff.json --base "$BASE_COMMIT" --head "$REVIEW_COMMIT"
+```
+
+This strict check rejects partial or divergent diffs, missing planned rows,
+unplanned edits, changes to curated tasks, evidence relinking and newly
+retained missing sources. It exits with code 2 on failure. Exit 0 confirms
+the supplied artifacts agree. The caller must protect those artifacts, check
+the live branch heads, apply its approval policy and control publication.
+Neither command reads credentials from the graph or performs a merge.
+
 ## Bound freshness reports
 
-Source-pinned version 0.4.3 adds report `version: 1` and a `binding` with
+A freshness report includes `version: 1` and a `binding` with
 `manifest_sha256`, the existing `policy_fingerprint`, and `project_map_sha256`.
 Fingerprints use SHA-256 over compact UTF-8 JSON with recursively sorted object
 keys, unchanged array order, integer numbers and unescaped Unicode. The manifest
-format remains version 2. Matching builds from commit `2a4e847` are deployed on
-the managed workstation/server; no 0.4.3 release has been published. Invalid manifests cannot produce a complete binding.
+format remains version 2. Invalid manifests cannot produce a complete binding.
 
 Workstation comparisons save a private sibling `REPORT.manifest.json` alongside
 `REPORT.json`. The server binds the supplied manifest; keep that exact file with
@@ -295,4 +339,4 @@ containers and builds Markdown tasks from sanitized extracted text. Preserve
 the full verified source set for cleanup. Never use a partial scan to prune.
 Discard temporary originals and expanded copies after verification.
 
-The shared policy, workflow configuration support, historical checks and incremental delivery implementation, tests and documentation were curated with AI assistance from OpenAI.
+The shared policy, workflow configuration support, historical checks, incremental delivery, delta and review commands, tests and documentation were curated with AI assistance from OpenAI.

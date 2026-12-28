@@ -6,6 +6,7 @@ mod office;
 mod process;
 mod prune;
 mod redact;
+mod review;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -35,7 +36,7 @@ pub const MAX_XML_NODES: u32 = 1_000_000;
 pub const PASSAGE_CHARS: usize = 7000;
 /// Kept outside `batches/`: loading it directly would reset checked tasks.
 pub const UNCHECKED_TASKS: &str = "reported-tasks-unchecked.jsonl";
-const PIPELINE_HELP: &str = "Source pipeline:\n  expand --manifest SOURCE.json --output DIR\n  extract --manifest EXPANDED.json --output DIR [--ocr-root DIR] [--retry-empty] [--retry-metadata]\n  build --output DIR\n  prepare --manifest SOURCE.json --output DIR [--ocr-root DIR] [--delivery DIR]\n  verify-history --history DIR --index-sha256 HASH --output DIR\n  prune --manifest IMPORT.json --branch review/NAME --report PLAN.json [--target TARGET] [--apply] [--delivery DIR]\n  tasks --manifest IMPORT.json --branch BRANCH --output TASKS.jsonl [--target TARGET]\nAll outputs are private. Prepare does not write to the graph; tasks only reads it, so a reported task keeps the status it has there. Prune applies only on review branches, with conditional writes and receipts.";
+const PIPELINE_HELP: &str = "Source pipeline:\n  expand --manifest SOURCE.json --output DIR\n  extract --manifest EXPANDED.json --output DIR [--ocr-root DIR] [--retry-empty] [--retry-metadata]\n  build --output DIR\n  prepare --manifest SOURCE.json --output DIR [--ocr-root DIR] [--delivery DIR]\n  verify-history --history DIR --index-sha256 HASH --output DIR\n  delta --prepared DIR --before EXPORT.jsonl --output NEW.jsonl\n  verify-review --prepared DIR --after EXPORT.jsonl [--before PREVIOUS.jsonl]\n  verify-review --delta DELTA.jsonl --plan PLAN.json --diff DIFF.json --base ID --head ID\n  prune --manifest IMPORT.json --branch review/NAME --report PLAN.json [--target TARGET] [--apply] [--delivery DIR]\n  tasks --manifest IMPORT.json --branch BRANCH --output TASKS.jsonl [--target TARGET]\nAll outputs are private. Prepare does not write to the graph; tasks only reads it, so a reported task keeps the status it has there. Prune applies only on review branches, with conditional writes and receipts.";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
@@ -342,6 +343,8 @@ pub fn dispatch(args: &[String]) -> Option<Result<u8>> {
         "build",
         "prepare",
         "verify-history",
+        "delta",
+        "verify-review",
         "prune",
         "tasks",
     ]
@@ -366,6 +369,14 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
             "--manifest",
             "--output",
             "--ocr-root",
+            "--prepared",
+            "--before",
+            "--after",
+            "--delta",
+            "--diff",
+            "--plan",
+            "--base",
+            "--head",
             "--history",
             "--index-sha256",
             "--branch",
@@ -398,6 +409,11 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
             "--retry-metadata",
         ],
         "build" => &["--output"],
+        "delta" => &["--prepared", "--before", "--output"],
+        "verify-review" if values.contains_key("--prepared") => {
+            &["--prepared", "--after", "--before"]
+        }
+        "verify-review" => &["--delta", "--plan", "--diff", "--base", "--head"],
         "verify-history" => &["--history", "--index-sha256", "--output"],
         "prepare" => &["--delivery", "--manifest", "--output", "--ocr-root"],
         "prune" => &[
@@ -449,6 +465,23 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
             )?;
         }
         "build" => batch::build(&required("--output")?, None)?,
+        "delta" => review::delta(
+            &required("--prepared")?,
+            &required("--before")?,
+            &required("--output")?,
+        )?,
+        "verify-review" if values.contains_key("--prepared") => review::verify_export(
+            &required("--prepared")?,
+            &required("--after")?,
+            values.get("--before").map(Path::new),
+        )?,
+        "verify-review" => review::verify_diff(
+            &required("--delta")?,
+            &required("--plan")?,
+            &required("--diff")?,
+            values.get("--base").ok_or("missing --base")?,
+            values.get("--head").ok_or("missing --head")?,
+        )?,
         "verify-history" => delivery::verify_history(
             &required("--history")?,
             values
