@@ -1,5 +1,6 @@
 mod archive;
 mod batch;
+mod delivery;
 mod extract;
 mod office;
 mod process;
@@ -34,7 +35,7 @@ pub const MAX_XML_NODES: u32 = 1_000_000;
 pub const PASSAGE_CHARS: usize = 7000;
 /// Kept outside `batches/`: loading it directly would reset checked tasks.
 pub const UNCHECKED_TASKS: &str = "reported-tasks-unchecked.jsonl";
-const PIPELINE_HELP: &str = "Source pipeline:\n  expand --manifest SOURCE.json --output DIR\n  extract --manifest EXPANDED.json --output DIR [--ocr-root DIR] [--retry-empty] [--retry-metadata]\n  build --output DIR\n  prepare --manifest SOURCE.json --output DIR [--ocr-root DIR]\n  prune --manifest IMPORT.json --branch review/NAME --report PLAN.json [--target TARGET] [--apply]\n  tasks --manifest IMPORT.json --branch BRANCH --output TASKS.jsonl [--target TARGET]\nAll outputs are private. Prepare does not write to the graph; tasks only reads it, so a reported task keeps the status it has there. Prune applies only on review branches, with conditional writes and receipts.";
+const PIPELINE_HELP: &str = "Source pipeline:\n  expand --manifest SOURCE.json --output DIR\n  extract --manifest EXPANDED.json --output DIR [--ocr-root DIR] [--retry-empty] [--retry-metadata]\n  build --output DIR\n  prepare --manifest SOURCE.json --output DIR [--ocr-root DIR] [--delivery DIR]\n  prune --manifest IMPORT.json --branch review/NAME --report PLAN.json [--target TARGET] [--apply] [--delivery DIR]\n  tasks --manifest IMPORT.json --branch BRANCH --output TASKS.jsonl [--target TARGET]\nAll outputs are private. Prepare does not write to the graph; tasks only reads it, so a reported task keeps the status it has there. Prune applies only on review branches, with conditional writes and receipts.";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
@@ -278,7 +279,10 @@ pub fn validate_expanded(expanded: &Expanded) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_import(manifest: &ImportManifest) -> Result<()> {
+pub fn validate_import(
+    manifest: &ImportManifest,
+    delivery: Option<&delivery::Delivery>,
+) -> Result<()> {
     validate_expanded(&manifest.expanded)?;
     let expected: BTreeMap<_, _> = manifest
         .expanded
@@ -321,7 +325,7 @@ pub fn validate_import(manifest: &ImportManifest) -> Result<()> {
         if canonical.hash() != record.hash() {
             return Err("canonical source content differs".into());
         }
-        verify(record)?;
+        delivery::verified_path(record, delivery)?;
     }
     Ok(())
 }
@@ -349,6 +353,7 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
             "--output",
             "--ocr-root",
             "--branch",
+            "--delivery",
             "--report",
             "--target",
         ]
@@ -377,8 +382,15 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
             "--retry-metadata",
         ],
         "build" => &["--output"],
-        "prepare" => &["--manifest", "--output", "--ocr-root"],
-        "prune" => &["--manifest", "--branch", "--target", "--report", "--apply"],
+        "prepare" => &["--delivery", "--manifest", "--output", "--ocr-root"],
+        "prune" => &[
+            "--delivery",
+            "--manifest",
+            "--branch",
+            "--target",
+            "--report",
+            "--apply",
+        ],
         "tasks" => &["--manifest", "--branch", "--target", "--output"],
         _ => unreachable!(),
     };
@@ -395,10 +407,15 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
             format!("missing {key}\n{PIPELINE_HELP}")
         })?))
     };
+    let delivery = values
+        .get("--delivery")
+        .map(|dir| delivery::Delivery::open(Path::new(dir)))
+        .transpose()?;
+    let delivery = delivery.as_ref();
     let ocr = values.get("--ocr-root").map(PathBuf::from);
     match operation {
         "expand" => {
-            let expanded = archive::expand(&required("--manifest")?, &required("--output")?)?;
+            let expanded = archive::expand(&required("--manifest")?, &required("--output")?, None)?;
             println!(
                 "{}",
                 json!({"sources":expanded.files.len(),"expanded_bytes":expanded.expanded_bytes,"excluded":expanded.archive_exclusions.len()})
@@ -411,23 +428,25 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
                 ocr.as_deref(),
                 flags.contains(&"--retry-empty"),
                 flags.contains(&"--retry-metadata"),
+                None,
             )?;
         }
-        "build" => batch::build(&required("--output")?)?,
+        "build" => batch::build(&required("--output")?, None)?,
         "prepare" => {
             let output = required("--output")?;
             if output.exists() {
                 return Err("prepare needs a new output directory".into());
             }
-            archive::expand(&required("--manifest")?, &output)?;
+            archive::expand(&required("--manifest")?, &output, delivery)?;
             extract::all(
                 &output.join("expanded-inventory.json"),
                 &output,
                 ocr.as_deref(),
                 false,
                 false,
+                delivery,
             )?;
-            batch::build(&output)?;
+            batch::build(&output, delivery)?;
         }
         "prune" => {
             prune::run(
@@ -439,6 +458,7 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
                     .unwrap_or(&crate::config::get().target),
                 &required("--report")?,
                 flags.contains(&"--apply"),
+                delivery,
             )?;
         }
         "tasks" => {

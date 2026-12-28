@@ -1,6 +1,6 @@
 use super::{
     Expanded, MAX_ARCHIVE_MEMBERS, MAX_DEPTH, MAX_EXPANDED_BYTES, MAX_MEMBER_BYTES, Manifest,
-    Record, Result, digest, private_dir, read_json, validate_source, verify, write_bytes,
+    Record, Result, delivery, digest, private_dir, read_json, validate_source, write_bytes,
     write_json,
 };
 use mail_parser::MessageParser;
@@ -12,7 +12,11 @@ use std::{
     path::Path,
 };
 
-pub fn expand(input: &Path, output: &Path) -> Result<Expanded> {
+pub fn expand(
+    input: &Path,
+    output: &Path,
+    delivery: Option<&delivery::Delivery>,
+) -> Result<Expanded> {
     let source: Manifest = read_json(input)?;
     validate_source(&source)?;
     private_dir(output)?;
@@ -39,16 +43,30 @@ pub fn expand(input: &Path, output: &Path) -> Result<Expanded> {
         .collect();
     let mut origins = HashSet::new();
     while let Some((parent, depth)) = queue.pop_front() {
-        verify(&parent)?;
-        if ![".zip", ".eml"].contains(&parent.file.extension.as_str()) {
-            continue;
-        }
-        if depth >= MAX_DEPTH {
+        let container = [".zip", ".eml"].contains(&parent.file.extension.as_str());
+        if container && depth >= MAX_DEPTH {
             return Err("nested archive depth bound exceeded".into());
         }
-        verify(&parent)?;
+        let Some(path) = delivery::verified_path(&parent, delivery)? else {
+            let previous = delivery.ok_or("missing previous import")?;
+            for child in previous.children(&parent)? {
+                let record = link(
+                    &mut expanded,
+                    &parent,
+                    &child.0,
+                    child.1.hash().to_owned(),
+                    child.1.file.bytes.ok_or("missing archive size")?,
+                    &mut origins,
+                )?;
+                queue.push_back((record, depth + 1));
+            }
+            continue;
+        };
+        if !container {
+            continue;
+        }
         if parent.file.extension == ".zip" {
-            let mut archive = zip::ZipArchive::new(File::open(&parent.file.path)?)?;
+            let mut archive = zip::ZipArchive::new(File::open(&path)?)?;
             for index in 0..archive.len() {
                 let mut member = archive.by_index(index)?;
                 if member.is_dir() {
@@ -70,10 +88,10 @@ pub fn expand(input: &Path, output: &Path) -> Result<Expanded> {
                 queue.push_back((child, depth + 1));
             }
         } else {
-            if std::fs::metadata(&parent.file.path)?.len() > MAX_MEMBER_BYTES {
+            if std::fs::metadata(&path)?.len() > MAX_MEMBER_BYTES {
                 return Err("email exceeds extraction read bound".into());
             }
-            let bytes = std::fs::read(&parent.file.path)?;
+            let bytes = std::fs::read(&path)?;
             let message = MessageParser::default()
                 .max_parts(10_000)
                 .max_depth(MAX_DEPTH + 1)
@@ -105,7 +123,7 @@ pub fn expand(input: &Path, output: &Path) -> Result<Expanded> {
                 }
             }
         }
-        verify(&parent)?;
+        delivery::verified_path(&parent, delivery)?;
     }
     write_json(&output.join("expanded-inventory.json"), &expanded)?;
     Ok(expanded)
@@ -118,14 +136,40 @@ fn add(
     bytes: &[u8],
     origins: &mut HashSet<String>,
 ) -> Result<Record> {
+    let record = link(
+        expanded,
+        parent,
+        name,
+        digest(bytes),
+        bytes.len() as u64,
+        origins,
+    )?;
+    let destination = &record.file.path;
+    if destination.exists() {
+        if digest(&std::fs::read(destination)?) != record.hash() {
+            return Err("archive cache content mismatch".into());
+        }
+    } else {
+        write_bytes(destination, bytes)?;
+    }
+    Ok(record)
+}
+fn link(
+    expanded: &mut Expanded,
+    parent: &Record,
+    name: &str,
+    hash: String,
+    size: u64,
+    origins: &mut HashSet<String>,
+) -> Result<Record> {
     if expanded.files.len() - expanded.source.files.len() >= MAX_ARCHIVE_MEMBERS {
         return Err("archive member count bound exceeded".into());
     }
     let total = expanded
         .expanded_bytes
-        .checked_add(bytes.len() as u64)
+        .checked_add(size)
         .ok_or("archive size overflow")?;
-    if bytes.len() as u64 > MAX_MEMBER_BYTES || total > MAX_EXPANDED_BYTES {
+    if size > MAX_MEMBER_BYTES || total > MAX_EXPANDED_BYTES {
         return Err("archive extraction bound exceeded".into());
     }
     let parent_origin = parent
@@ -136,7 +180,6 @@ fn add(
     if !origins.insert(origin.clone()) {
         return Err("archive repeats a logical member path".into());
     }
-    let hash = digest(bytes);
     let extension = Path::new(name)
         .extension()
         .map(|value| format!(".{}", value.to_string_lossy().to_lowercase()))
@@ -151,13 +194,6 @@ fn add(
         ".bin"
     };
     let destination = expanded.cache_root.join(format!("{hash}{suffix}"));
-    if destination.exists() {
-        if super::digest(&std::fs::read(&destination)?) != hash {
-            return Err("archive cache content mismatch".into());
-        }
-    } else {
-        write_bytes(&destination, bytes)?;
-    }
     let base = parent.source_uri()?;
     let encoded = url::form_urlencoded::byte_serialize(name.as_bytes())
         .collect::<String>()
@@ -171,7 +207,7 @@ fn add(
     );
     let mut record = parent.clone();
     record.file.path = destination;
-    record.file.bytes = Some(bytes.len() as u64);
+    record.file.bytes = Some(size);
     record.file.extension = extension;
     record.file.relative = format!("{}!/{name}", parent.file.relative);
     record.file.content_hash = Some(hash.clone());

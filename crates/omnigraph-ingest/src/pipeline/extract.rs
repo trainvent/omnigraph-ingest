@@ -1,6 +1,6 @@
 use super::{
-    Expanded, Extraction, ImportManifest, MAX_MEMBER_BYTES, Result, Unit, office, private_dir,
-    process, read_json, redact, validate_expanded, verify, write_json,
+    Expanded, Extraction, ImportManifest, MAX_MEMBER_BYTES, Result, Unit, delivery, office,
+    private_dir, process, read_json, redact, validate_expanded, write_json,
 };
 use mail_parser::{HeaderForm, MessageParser};
 use serde_json::json;
@@ -49,6 +49,7 @@ pub fn all(
     ocr_root: Option<&Path>,
     retry_empty: bool,
     retry_metadata: bool,
+    delivery: Option<&delivery::Delivery>,
 ) -> Result<()> {
     let expanded: Expanded = read_json(input)?;
     validate_expanded(&expanded)?;
@@ -59,7 +60,7 @@ pub fn all(
     let mut canonical = BTreeMap::new();
     let mut results = BTreeMap::new();
     for record in &files {
-        verify(record)?;
+        let path = delivery::verified_path(record, delivery)?;
         canonical
             .entry(record.hash().to_owned())
             .or_insert_with(|| record.slug().to_owned());
@@ -67,6 +68,10 @@ pub fn all(
             continue;
         }
         let destination = cache.join(format!("{}.json", record.hash()));
+        if path.is_none() {
+            let d = delivery.ok_or("missing baseline")?;
+            d.copy_extraction(record, &destination)?;
+        }
         let prior = if destination.exists() {
             Some(read_json::<Extraction>(&destination)?)
         } else {
@@ -78,7 +83,11 @@ pub fn all(
                 || retry_metadata && old.method == "metadata_only"
         });
         let mut data = if redo {
-            match document(&record.file.path, &record.file.extension, ocr_root) {
+            match document(
+                path.as_deref().ok_or("missing original for extraction")?,
+                &record.file.extension,
+                ocr_root,
+            ) {
                 Ok(data) => data,
                 Err(error) => Extraction {
                     units: vec![],
@@ -93,7 +102,7 @@ pub fn all(
         sanitize(&mut data, &record.file.extension);
         write_json(&destination, &data)?;
         results.insert(record.hash().to_owned(), data);
-        verify(record)?;
+        delivery::verified_path(record, delivery)?;
     }
     let mut methods = BTreeMap::<String, usize>::new();
     for record in &mut files {

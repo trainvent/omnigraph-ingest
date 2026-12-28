@@ -258,3 +258,28 @@ To release, set the new `version` in the root `Cargo.toml`, commit, and push a m
 ## License
 
 [MIT](LICENSE)
+
+## Shared policy and private server deliveries
+
+Both programs accept `"policy_file": "scan-policy.json"` as an alternative to
+the embedded `policy` object. The file contains the policy object itself.
+Relative names resolve beside the actual config file, following symlinks.
+Both forms together are invalid. The fingerprint covers the resolved rules.
+
+The full importer accepts `--delivery DIR` with `prepare` and `prune` for a
+trusted coordinator. The read-only server package remains separate. Provide
+a complete current scan, a private `DIR/previous/index.json` with the last
+verified import's `files` and a map of content hashes to extraction-file SHA-256
+values in `extractions`, and the bound `DIR/previous/extracted/<hash>.json`
+files. The coordinator must authenticate the previous index and pin the
+extraction rules. Keep this baseline outside the upload area. Only a trusted
+local coordinator may create it. For the first run both collections can be empty.
+
+Stage missing originals at `DIR/files/<hash>/<original basename>` and use a
+fresh output directory under DIR. A matching hash and extension allow reuse.
+The importer checks delivered bytes, rebinds archived members to moved
+containers and builds Markdown tasks from sanitized extracted text. Preserve
+the full verified source set for cleanup. Never use a partial scan to prune.
+Discard temporary originals and expanded copies after verification.
+
+The shared policy and incremental delivery implementation, tests and documentation were curated with AI assistance from OpenAI.

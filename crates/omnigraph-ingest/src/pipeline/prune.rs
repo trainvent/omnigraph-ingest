@@ -316,12 +316,19 @@ fn require_review_only_credential(target: &str, branch: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn run(input: &Path, branch: &str, target: &str, report: &Path, apply: bool) -> Result<()> {
+pub fn run(
+    input: &Path,
+    branch: &str,
+    target: &str,
+    report: &Path,
+    apply: bool,
+    delivery: Option<&super::delivery::Delivery>,
+) -> Result<()> {
     if !branch.starts_with("review/") || branch.len() == "review/".len() {
         return Err("cleanup requires a review/ branch; main is never accepted".into());
     }
     let manifest: ImportManifest = read_json(input)?;
-    validate_import(&manifest)?;
+    validate_import(&manifest, delivery)?;
     let receipts = report.with_extension("writes");
     if apply && receipts.exists() {
         return Err(

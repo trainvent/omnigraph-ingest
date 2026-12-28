@@ -340,6 +340,31 @@ pub(crate) fn test_policy() -> Policy {
     serde_json::from_str(include_str!("test-policy.json")).expect("valid test policy")
 }
 
+/// Resolve a shared policy relative to the real config, including symlinked installs.
+pub fn read_config<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let path = path.canonicalize().map_err(|e| e.to_string())?;
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    if let Some(obj) = config.as_object_mut()
+        && let Some(file) = obj.remove("policy_file")
+    {
+        if obj.contains_key("policy") {
+            return Err("choose either policy or policy_file".into());
+        }
+        let policy = path
+            .parent()
+            .ok_or("invalid config path")?
+            .join(file.as_str().ok_or("invalid policy_file")?);
+        let bytes = std::fs::read(&policy).map_err(|e| format!("{}: {e}", policy.display()))?;
+        obj.insert(
+            "policy".into(),
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+        );
+    }
+    serde_json::from_value(config).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod default_tests {
     use super::*;

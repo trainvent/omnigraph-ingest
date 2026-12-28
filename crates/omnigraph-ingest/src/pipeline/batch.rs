@@ -1,6 +1,6 @@
 use super::{
-    Extraction, ImportManifest, PASSAGE_CHARS, Result, UNCHECKED_TASKS, digest, private_dir,
-    read_json, redact, timestamp, validate_import, verify, write_bytes, write_json,
+    Extraction, ImportManifest, PASSAGE_CHARS, Result, UNCHECKED_TASKS, delivery, digest,
+    private_dir, read_json, redact, timestamp, validate_import, write_bytes, write_json,
 };
 use chrono::NaiveDate;
 use regex::Regex;
@@ -162,9 +162,9 @@ impl Tasks {
     }
 }
 
-pub fn build(output: &Path) -> Result<()> {
+pub fn build(output: &Path, delivery: Option<&delivery::Delivery>) -> Result<()> {
     let manifest: ImportManifest = read_json(&output.join("manifest.json"))?;
-    validate_import(&manifest)?;
+    validate_import(&manifest, delivery)?;
     if manifest.files.iter().any(|record| {
         record.extraction.as_deref() == Some("failed")
             || record.extraction.is_none()
@@ -258,6 +258,28 @@ pub fn build(output: &Path) -> Result<()> {
                 return Err("cached inventory includes credential-email attachments; prepare a fresh output directory".into());
             }
         }
+        if record.file.extension == ".md" {
+            let text = if delivery.is_some() {
+                data.units
+                    .iter()
+                    .map(|u| u.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                super::verify(record)?;
+                String::from_utf8_lossy(&fs::read(&record.file.path)?).into_owned()
+            };
+            tasks.add(
+                record
+                    .file
+                    .project_slug
+                    .as_deref()
+                    .ok_or("missing project")?,
+                canonical,
+                text.trim_start_matches('\u{feff}'),
+            );
+        }
+
         let mut ordinal = 0u32;
         for unit in data.units {
             for content in passages(&unit.text) {
@@ -272,20 +294,6 @@ pub fn build(output: &Path) -> Result<()> {
             }
         }
         expected.insert(canonical.to_owned(), ordinal);
-        if record.file.extension == ".md" {
-            verify(record)?;
-            let raw = fs::read(&record.file.path)?;
-            let text = String::from_utf8_lossy(&raw);
-            tasks.add(
-                record
-                    .file
-                    .project_slug
-                    .as_deref()
-                    .ok_or("missing project")?,
-                canonical,
-                text.trim_start_matches('\u{feff}'),
-            );
-        }
     }
     for (index, chunk) in passage_rows.chunks(PASSAGE_BATCH_ROWS).enumerate() {
         lines(

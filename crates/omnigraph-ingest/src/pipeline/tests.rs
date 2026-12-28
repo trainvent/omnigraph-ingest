@@ -57,16 +57,17 @@ fn scan(home: &Path) -> PathBuf {
 fn prepare(home: &Path) -> ImportManifest {
     let scan = scan(home);
     let output = home.join("output");
-    archive::expand(&scan, &output).unwrap();
+    archive::expand(&scan, &output, None).unwrap();
     extract::all(
         &output.join("expanded-inventory.json"),
         &output,
         None,
         false,
         false,
+        None,
     )
     .unwrap();
-    batch::build(&output).unwrap();
+    batch::build(&output, None).unwrap();
     read_json(&output.join("manifest.json")).unwrap()
 }
 
@@ -233,7 +234,7 @@ fn cached_authentication_mail_cannot_reenter_batches() {
     if output.join(UNCHECKED_TASKS).exists() {
         fs::remove_file(output.join(UNCHECKED_TASKS)).unwrap();
     }
-    batch::build(&output).unwrap();
+    batch::build(&output, None).unwrap();
     for entry in fs::read_dir(output.join("batches")).unwrap() {
         assert!(
             !fs::read_to_string(entry.unwrap().path())
@@ -247,6 +248,7 @@ fn cached_authentication_mail_cannot_reenter_batches() {
         None,
         false,
         false,
+        None,
     )
     .unwrap();
     let sanitized: Extraction = read_json(&cache).unwrap();
@@ -283,7 +285,7 @@ fn cached_credential_attachments_require_fresh_expansion() {
     .unwrap();
     fs::remove_dir_all(output.join("batches")).unwrap();
     assert!(
-        batch::build(&output)
+        batch::build(&output, None)
             .unwrap_err()
             .to_string()
             .contains("credential-email attachments")
@@ -355,7 +357,7 @@ fn nested_archives_and_mime_members_keep_stable_locators_and_exclusions() {
         ],
     );
     fs::write(root.join("mail.eml"), b"Subject: report\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nBody\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=note.txt\r\nContent-Transfer-Encoding: base64\r\n\r\nYXR0YWNoZWQ=\r\n--x--\r\n").unwrap();
-    let expanded = archive::expand(&scan(home.path()), &home.path().join("output")).unwrap();
+    let expanded = archive::expand(&scan(home.path()), &home.path().join("output"), None).unwrap();
     assert_eq!(expanded.files.len(), 5);
     assert_eq!(expanded.archive_exclusions.len(), 5);
     let nested = expanded
@@ -408,7 +410,7 @@ fn archive_depth_and_member_size_bounds_are_enforced() {
     .unwrap();
     archive.finish().unwrap();
     assert!(
-        archive::expand(&scan(home.path()), &home.path().join("oversize"))
+        archive::expand(&scan(home.path()), &home.path().join("oversize"), None)
             .err()
             .unwrap()
             .to_string()
@@ -423,7 +425,7 @@ fn archive_depth_and_member_size_bounds_are_enforced() {
     }
     fs::copy(inner, home.path().join("Company/nested.zip")).unwrap();
     assert!(
-        archive::expand(&scan(home.path()), &home.path().join("depth"))
+        archive::expand(&scan(home.path()), &home.path().join("depth"), None)
             .err()
             .unwrap()
             .to_string()
@@ -453,13 +455,13 @@ fn preparation_deduplicates_passages_and_refuses_incomplete_or_changed_inputs() 
     );
     let rows = fs::read_to_string(home.path().join("output").join(UNCHECKED_TASKS)).unwrap();
     assert!(rows.contains("unverified") && rows.contains("2026-12-01"));
-    validate_import(&manifest).unwrap();
+    validate_import(&manifest, None).unwrap();
     let mut incomplete = manifest.clone();
     incomplete.files.pop();
-    assert!(validate_import(&incomplete).is_err());
+    assert!(validate_import(&incomplete, None).is_err());
     fs::write(root.join("one.md"), b"changed").unwrap();
-    assert!(validate_import(&manifest).is_err());
-    assert!(batch::build(&home.path().join("output")).is_err());
+    assert!(validate_import(&manifest, None).is_err());
+    assert!(batch::build(&home.path().join("output"), None).is_err());
 }
 
 #[test]
@@ -500,7 +502,8 @@ fn cleanup_relinks_current_versions_preserves_curated_gone_sources_and_deletes_o
             "main",
             "agent",
             Path::new("unused"),
-            true
+            true,
+            None
         )
         .unwrap_err()
         .to_string()
@@ -526,7 +529,8 @@ fn stored_deflate_bzip2_and_lzma_zip_members_are_readable() {
             .unwrap();
         writer.write_all(b"compressed fixture").unwrap();
         writer.finish().unwrap();
-        let expanded = archive::expand(&scan(home.path()), &home.path().join("output")).unwrap();
+        let expanded =
+            archive::expand(&scan(home.path()), &home.path().join("output"), None).unwrap();
         assert_eq!(expanded.files.len(), 2);
         assert_eq!(
             fs::read(&expanded.files[1].file.path).unwrap(),
@@ -539,7 +543,7 @@ fn stored_deflate_bzip2_and_lzma_zip_members_are_readable() {
         include_bytes!("../../tests/fixtures/lzma.zip"),
     )
     .unwrap();
-    let expanded = archive::expand(&scan(home.path()), &home.path().join("output")).unwrap();
+    let expanded = archive::expand(&scan(home.path()), &home.path().join("output"), None).unwrap();
     assert_eq!(
         fs::read(&expanded.files[1].file.path).unwrap(),
         b"LZMA archive fixture"
@@ -558,7 +562,7 @@ fn attached_messages_expand_but_credential_mail_attachments_do_not() {
             .replacen("\r\nBody\r\n", "\r\nYour security code is: 123456\r\n", 1),
     )
     .unwrap();
-    let expanded = archive::expand(&scan(home.path()), &home.path().join("output")).unwrap();
+    let expanded = archive::expand(&scan(home.path()), &home.path().join("output"), None).unwrap();
     assert_eq!(expanded.files.len(), 3);
     let attached = expanded.files.iter().find(|r| r.origin.is_some()).unwrap();
     assert!(
@@ -571,4 +575,80 @@ fn attached_messages_expand_but_credential_mail_attachments_do_not() {
         text(extract::document(&attached.file.path, ".eml", None).unwrap()).contains("Nested body")
     );
     assert_eq!(expanded.archive_exclusions.len(), 1);
+}
+
+#[test]
+fn shared_policy_is_relative_to_config_and_cannot_override_inline_rules() {
+    let dir = workspace();
+    let policy = crate::config::policy();
+    let path = dir.path().join("config.json");
+    write_json(&dir.path().join("policy.json"), policy).unwrap();
+    let mut value = json!({"target":"local","graph":"knowledge","policy_file":"policy.json"});
+    write_json(&path, &value).unwrap();
+    let config: crate::config::Config = omnigraph_ingest_core::policy::read_config(&path).unwrap();
+    assert_eq!(config.policy.fingerprint(), policy.fingerprint());
+    value["policy"] = serde_json::to_value(policy).unwrap();
+    write_json(&path, &value).unwrap();
+    assert!(omnigraph_ingest_core::policy::read_config::<crate::config::Config>(&path).is_err());
+}
+
+#[test]
+fn delivery_preserves_cached_tasks_and_archive_members_without_originals() {
+    let home = workspace();
+    let root = home.path().join("Company");
+    let archive = root.join("example.zip");
+    zip(
+        &archive,
+        &[
+            ("report.txt", b"fixture"),
+            ("nested/secret.key", b"ignored"),
+        ],
+    );
+    let note = root.join("tasks.md");
+    fs::write(&note, "- [ ] Review fixture\n").unwrap();
+    let original = prepare(home.path());
+    let previous = home.path().join("output");
+    let delivery = home.path().join("delivery");
+    private_dir(&delivery).unwrap();
+    fs::rename(&previous, delivery.join("previous")).unwrap();
+    let previous = delivery.join("previous");
+    let hashes: BTreeMap<_, _> = original
+        .files
+        .iter()
+        .map(|r| {
+            (
+                r.hash(),
+                digest(
+                    &fs::read(
+                        previous
+                            .join("extracted")
+                            .join(format!("{}.json", r.hash())),
+                    )
+                    .unwrap(),
+                ),
+            )
+        })
+        .collect();
+    write_json(
+        &previous.join("index.json"),
+        &json!({"files":original.files,"extractions":hashes}),
+    )
+    .unwrap();
+    let target = home.path().join("server");
+    let scan = home.path().join("scan.json");
+    fs::remove_dir_all(&root).unwrap();
+    let d = delivery::Delivery::open(&delivery).unwrap();
+    archive::expand(&scan, &target, Some(&d)).unwrap();
+    let expanded = target.join("expanded-inventory.json");
+    extract::all(&expanded, &target, None, false, false, Some(&d)).unwrap();
+    batch::build(&target, Some(&d)).unwrap();
+    for file in ["expected.json", UNCHECKED_TASKS] {
+        assert_eq!(
+            fs::read(previous.join(file)).unwrap(),
+            fs::read(target.join(file)).unwrap()
+        );
+    }
+    let h = original.files[0].hash();
+    fs::write(previous.join("extracted").join(format!("{h}.json")), b"{}").unwrap();
+    assert!(extract::all(&expanded, &target, None, false, false, Some(&d)).is_err());
 }

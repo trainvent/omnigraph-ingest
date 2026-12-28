@@ -1,7 +1,7 @@
 use omnigraph_ingest_core::policy::Policy;
 use serde::Deserialize;
 use std::{
-    env, fs,
+    env,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -52,14 +52,13 @@ pub fn path(explicit: Option<PathBuf>, home: &Path) -> PathBuf {
 
 pub fn init(explicit: Option<PathBuf>, home: &Path) -> Result<(), String> {
     let path = path(explicit, home);
-    let bytes = fs::read(&path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => format!(
+    if !path.exists() {
+        return Err(format!(
             "No configuration at {}. Create one with: omnigraph-ingest init",
             path.display()
-        ),
-        _ => format!("Cannot read configuration {}: {error}", path.display()),
-    })?;
-    let config: Config = serde_json::from_slice(&bytes)
+        ));
+    }
+    let config: Config = omnigraph_ingest_core::policy::read_config(&path)
         .map_err(|error| format!("Invalid configuration {}: {error}", path.display()))?;
     config
         .policy

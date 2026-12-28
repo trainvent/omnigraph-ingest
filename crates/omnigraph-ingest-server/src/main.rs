@@ -90,9 +90,7 @@ fn load_config(explicit: Option<PathBuf>, home: &Path) -> Result<Config, String>
     let path = explicit
         .or_else(|| env::var_os(CONFIG_ENV).map(PathBuf::from))
         .unwrap_or_else(|| home.join(DEFAULT_CONFIG));
-    let bytes = fs::read(&path)
-        .map_err(|error| format!("Cannot read configuration {}: {error}", path.display()))?;
-    let config: Config = serde_json::from_slice(&bytes)
+    let config: Config = omnigraph_ingest_core::policy::read_config(&path)
         .map_err(|error| format!("Invalid configuration {}: {error}", path.display()))?;
     config
         .policy
