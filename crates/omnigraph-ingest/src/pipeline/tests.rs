@@ -578,6 +578,29 @@ fn attached_messages_expand_but_credential_mail_attachments_do_not() {
 }
 
 #[test]
+fn workflow_metadata_is_isolated_and_top_level_config_remains_strict() {
+    let dir = workspace();
+    let path = dir.path().join("config.json");
+    let value = json!({"target":"local","graph":"knowledge","policy":crate::config::policy(),
+        "workflow":{"target":"other","policy":"ignored"}});
+    write_json(&path, &value).unwrap();
+    let config: crate::config::Config = omnigraph_ingest_core::policy::read_config(&path).unwrap();
+    assert_eq!(config.target, "local");
+    assert_eq!(
+        config.policy.fingerprint(),
+        crate::config::policy().fingerprint()
+    );
+    for (field, invalid) in [("workflows", json!({})), ("workflow", json!("invalid"))] {
+        let mut bad = value.clone();
+        bad[field] = invalid;
+        write_json(&path, &bad).unwrap();
+        assert!(
+            omnigraph_ingest_core::policy::read_config::<crate::config::Config>(&path).is_err()
+        );
+    }
+}
+
+#[test]
 fn shared_policy_is_relative_to_config_and_cannot_override_inline_rules() {
     let dir = workspace();
     let policy = crate::config::policy();

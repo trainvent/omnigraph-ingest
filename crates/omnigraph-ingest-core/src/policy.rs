@@ -346,9 +346,16 @@ pub fn read_config<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Str
     let mut config: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-    if let Some(obj) = config.as_object_mut()
-        && let Some(file) = obj.remove("policy_file")
+    let obj = config
+        .as_object_mut()
+        .ok_or("expected a configuration object")?;
+    // The calling workflow owns this namespace. Never merge its keys into CLI settings.
+    if let Some(workflow) = obj.remove("workflow")
+        && !workflow.is_object()
     {
+        return Err("workflow must be an object".into());
+    }
+    if let Some(file) = obj.remove("policy_file") {
         if obj.contains_key("policy") {
             return Err("choose either policy or policy_file".into());
         }

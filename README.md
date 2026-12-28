@@ -261,6 +261,10 @@ To release, set the new `version` in the root `Cargo.toml`, commit, and push a m
 
 ## Shared policy and private server deliveries
 
+Both programs reserve the optional top-level `workflow` JSON object for the
+calling application. It has no effect on CLI settings or the policy fingerprint.
+The caller validates its contents. Other unknown top-level fields are rejected.
+
 Both programs accept `"policy_file": "scan-policy.json"` as an alternative to
 the embedded `policy` object. The file contains the policy object itself.
 Relative names resolve beside the actual config file, following symlinks.
@@ -282,4 +286,4 @@ containers and builds Markdown tasks from sanitized extracted text. Preserve
 the full verified source set for cleanup. Never use a partial scan to prune.
 Discard temporary originals and expanded copies after verification.
 
-The shared policy and incremental delivery implementation, tests and documentation were curated with AI assistance from OpenAI.
+The shared policy, workflow configuration support and incremental delivery implementation, tests and documentation were curated with AI assistance from OpenAI.
