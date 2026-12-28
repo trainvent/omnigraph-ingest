@@ -675,3 +675,56 @@ fn delivery_preserves_cached_tasks_and_archive_members_without_originals() {
     fs::write(previous.join("extracted").join(format!("{h}.json")), b"{}").unwrap();
     assert!(extract::all(&expanded, &target, None, false, false, Some(&d)).is_err());
 }
+
+#[test]
+fn old_history_requires_verified_inputs_and_never_qualifies_as_a_live_scan() {
+    let home = workspace();
+    let note = home.path().join("Company/note.md");
+    fs::write(&note, "- [ ] Check archived version").unwrap();
+    let original = prepare(home.path());
+    let history = home.path().join("output");
+    let file = &original.files[0];
+    let cached = history
+        .join("extracted")
+        .join(format!("{}.json", file.hash()));
+    let index = history.join("index.json");
+    write_json(
+        &index,
+        &json!({"files":original.files,
+        "extractions":{(file.hash()):digest(&fs::read(&cached).unwrap())}}),
+    )
+    .unwrap();
+    let pinned = digest(&fs::read(&index).unwrap());
+    let mut scan = original.expanded.source.clone();
+    let elapsed = 37 * 3_600_000;
+    scan.scan_started_at_unix_ms -= elapsed;
+    scan.scan_finished_at_unix_ms -= elapsed;
+    let input = history.join("scan.json");
+    write_json(&input, &scan).unwrap();
+    let prior = fs::read(&input).unwrap();
+    fs::write(&note, "next version").unwrap();
+    let comparison = home.path().join("comparison");
+    assert!(validate_source(&scan).is_err());
+    assert!(delivery::verify_history(&history, "wrong", &comparison).is_err());
+    delivery::verify_history(&history, &pinned, &comparison).unwrap();
+    assert_eq!(prior, fs::read(&input).unwrap());
+    assert!(!comparison.join("manifest.json").exists());
+    for name in [
+        "expected.json",
+        UNCHECKED_TASKS,
+        "batches/001-passages.jsonl",
+    ] {
+        assert_eq!(
+            fs::read(history.join(name)).unwrap(),
+            fs::read(comparison.join(name)).unwrap()
+        );
+    }
+    let invalid = home.path().join("invalid");
+    scan.files[0].bytes = Some(0);
+    write_json(&input, &scan).unwrap();
+    assert!(delivery::verify_history(&history, &pinned, &invalid).is_err());
+    fs::write(&input, prior).unwrap();
+    fs::write(cached, b"{}").unwrap();
+    assert!(delivery::verify_history(&history, &pinned, &invalid).is_err());
+    assert!(!invalid.join("batches").exists());
+}

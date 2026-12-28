@@ -270,6 +270,15 @@ the embedded `policy` object. The file contains the policy object itself.
 Relative names resolve beside the actual config file, following symlinks.
 Both forms together are invalid. The fingerprint covers the resolved rules.
 
+For read-only reconciliation after a merge, run
+`omnigraph-ingest verify-history --history DIR --index-sha256 HASH --output NEW_DIR`.
+Supply the index digest recorded when the import was verified. The command
+checks the stored scan against the index, validates the policy, timestamps,
+file identities and extraction hashes and rebuilds comparison rows from the
+verified cache. It never consults live originals, updates a scan timestamp or
+creates an import manifest. Only the historical check omits the age limit.
+Keep its temporary output private and discard it after comparing the graph.
+
 The full importer accepts `--delivery DIR` with `prepare` and `prune` for a
 trusted coordinator. The read-only server package remains separate. Provide
 a complete current scan, a private `DIR/previous/index.json` with the last
@@ -286,4 +295,4 @@ containers and builds Markdown tasks from sanitized extracted text. Preserve
 the full verified source set for cleanup. Never use a partial scan to prune.
 Discard temporary originals and expanded copies after verification.
 
-The shared policy, workflow configuration support and incremental delivery implementation, tests and documentation were curated with AI assistance from OpenAI.
+The shared policy, workflow configuration support, historical checks and incremental delivery implementation, tests and documentation were curated with AI assistance from OpenAI.

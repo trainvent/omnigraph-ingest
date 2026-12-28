@@ -165,7 +165,21 @@ impl Tasks {
 pub fn build(output: &Path, delivery: Option<&delivery::Delivery>) -> Result<()> {
     let manifest: ImportManifest = read_json(&output.join("manifest.json"))?;
     validate_import(&manifest, delivery)?;
-    if manifest.files.iter().any(|record| {
+    write_comparison(
+        output,
+        &manifest.files,
+        &manifest.captured_at,
+        delivery.is_some(),
+    )
+}
+
+pub(super) fn write_comparison(
+    output: &Path,
+    files: &[super::Record],
+    captured_at: &str,
+    cached_text: bool,
+) -> Result<()> {
+    if files.iter().any(|record| {
         record.extraction.as_deref() == Some("failed")
             || record.extraction.is_none()
             || record.canonical_slug.is_none()
@@ -184,7 +198,7 @@ pub fn build(output: &Path, delivery: Option<&delivery::Delivery>) -> Result<()>
     let mut projects = BTreeMap::new();
     let mut sources = vec![];
     let mut source_projects = BTreeSet::new();
-    for record in &manifest.files {
+    for record in files {
         projects.insert(
             record
                 .file
@@ -201,7 +215,7 @@ pub fn build(output: &Path, delivery: Option<&delivery::Delivery>) -> Result<()>
     for (slug, name) in &projects {
         sources.push(json!({"type":"Project","data":{"slug":slug,"name":name}}));
     }
-    for record in &manifest.files {
+    for record in files {
         let project = record
             .file
             .project_slug
@@ -216,7 +230,7 @@ pub fn build(output: &Path, delivery: Option<&delivery::Delivery>) -> Result<()>
             .modified_ns
             .ok_or("missing source modification time")?
             / 1_000_000;
-        sources.push(json!({"type":"Source","data":{"slug":record.slug(),"title":format!("{} — {}",record.file.project_name.as_deref().unwrap_or(""),record.file.relative),"uri":record.source_uri()?,"contentHash":record.hash(),"format":record.file.extension,"bytes":record.file.bytes,"modifiedAt":timestamp(modified)?,"capturedAt":manifest.captured_at,"extraction":record.extraction}}));
+        sources.push(json!({"type":"Source","data":{"slug":record.slug(),"title":format!("{} — {}",record.file.project_name.as_deref().unwrap_or(""),record.file.relative),"uri":record.source_uri()?,"contentHash":record.hash(),"format":record.file.extension,"bytes":record.file.bytes,"modifiedAt":timestamp(modified)?,"capturedAt":captured_at,"extraction":record.extraction}}));
         source_projects.insert((record.slug().to_owned(), project.clone()));
         source_projects.insert((canonical.to_owned(), project.clone()));
         if record.slug() != canonical {
@@ -231,7 +245,7 @@ pub fn build(output: &Path, delivery: Option<&delivery::Delivery>) -> Result<()>
     let mut seen = HashSet::new();
     let mut expected = BTreeMap::new();
     let mut tasks = Tasks::default();
-    for record in &manifest.files {
+    for record in files {
         if !seen.insert(record.hash()) {
             continue;
         }
@@ -250,8 +264,7 @@ pub fn build(output: &Path, delivery: Option<&delivery::Delivery>) -> Result<()>
         super::extract::sanitize(&mut data, &record.file.extension);
         if record.file.extension == ".eml" && data.method == "metadata_only" {
             let prefix = format!("{}!/", record.file.relative);
-            if manifest
-                .files
+            if files
                 .iter()
                 .any(|child| child.file.relative.starts_with(&prefix))
             {
@@ -259,7 +272,7 @@ pub fn build(output: &Path, delivery: Option<&delivery::Delivery>) -> Result<()>
             }
         }
         if record.file.extension == ".md" {
-            let text = if delivery.is_some() {
+            let text = if cached_text {
                 data.units
                     .iter()
                     .map(|u| u.text.as_str())
@@ -317,7 +330,7 @@ pub fn build(output: &Path, delivery: Option<&delivery::Delivery>) -> Result<()>
     if !task_rows.is_empty() {
         lines(&temporary.path().join(UNCHECKED_TASKS), &task_rows)?;
     }
-    let result = json!({"projects":projects.len(),"sources":manifest.files.len(),"unique_contents":seen.len(),"passages":passage_rows.len()/2,"reported_tasks":tasks.rows.len(),"expected_passages":expected,"source_rows":sources.len()});
+    let result = json!({"projects":projects.len(),"sources":files.len(),"unique_contents":seen.len(),"passages":passage_rows.len()/2,"reported_tasks":tasks.rows.len(),"expected_passages":expected,"source_rows":sources.len()});
     write_json(&output.join("expected.json"), &result)?;
     if !task_rows.is_empty() {
         fs::rename(temporary.path().join(UNCHECKED_TASKS), &unchecked_tasks)?;

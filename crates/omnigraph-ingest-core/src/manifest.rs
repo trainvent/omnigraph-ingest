@@ -131,6 +131,15 @@ impl Manifest {
     }
 
     pub fn validate(&self, policy: &Policy, now: u64, max_age_hours: u64) -> Result<(), String> {
+        self.validate_inventory(policy, now)?;
+        if now - self.scan_started_at_unix_ms > max_age_hours.saturating_mul(MILLIS_PER_HOUR) {
+            return Err("workstation manifest is overdue; freshness is unverified".into());
+        }
+        Ok(())
+    }
+
+    /// Check a recorded inventory without claiming the workstation is current.
+    pub fn validate_inventory(&self, policy: &Policy, now: u64) -> Result<(), String> {
         if self.version != FORMAT_VERSION {
             return Err("unsupported manifest version".into());
         }
@@ -141,9 +150,6 @@ impl Manifest {
             || self.scan_finished_at_unix_ms > now
         {
             return Err("manifest timestamps are inconsistent or in the future".into());
-        }
-        if now - self.scan_started_at_unix_ms > max_age_hours.saturating_mul(MILLIS_PER_HOUR) {
-            return Err("workstation manifest is overdue; freshness is unverified".into());
         }
         let paths: HashSet<_> = self.files.iter().map(|file| &file.path).collect();
         if paths.len() != self.files.len() || paths != self.inventory.files.iter().collect() {

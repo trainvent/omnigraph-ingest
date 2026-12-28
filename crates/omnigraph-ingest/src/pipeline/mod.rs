@@ -35,7 +35,7 @@ pub const MAX_XML_NODES: u32 = 1_000_000;
 pub const PASSAGE_CHARS: usize = 7000;
 /// Kept outside `batches/`: loading it directly would reset checked tasks.
 pub const UNCHECKED_TASKS: &str = "reported-tasks-unchecked.jsonl";
-const PIPELINE_HELP: &str = "Source pipeline:\n  expand --manifest SOURCE.json --output DIR\n  extract --manifest EXPANDED.json --output DIR [--ocr-root DIR] [--retry-empty] [--retry-metadata]\n  build --output DIR\n  prepare --manifest SOURCE.json --output DIR [--ocr-root DIR] [--delivery DIR]\n  prune --manifest IMPORT.json --branch review/NAME --report PLAN.json [--target TARGET] [--apply] [--delivery DIR]\n  tasks --manifest IMPORT.json --branch BRANCH --output TASKS.jsonl [--target TARGET]\nAll outputs are private. Prepare does not write to the graph; tasks only reads it, so a reported task keeps the status it has there. Prune applies only on review branches, with conditional writes and receipts.";
+const PIPELINE_HELP: &str = "Source pipeline:\n  expand --manifest SOURCE.json --output DIR\n  extract --manifest EXPANDED.json --output DIR [--ocr-root DIR] [--retry-empty] [--retry-metadata]\n  build --output DIR\n  prepare --manifest SOURCE.json --output DIR [--ocr-root DIR] [--delivery DIR]\n  verify-history --history DIR --index-sha256 HASH --output DIR\n  prune --manifest IMPORT.json --branch review/NAME --report PLAN.json [--target TARGET] [--apply] [--delivery DIR]\n  tasks --manifest IMPORT.json --branch BRANCH --output TASKS.jsonl [--target TARGET]\nAll outputs are private. Prepare does not write to the graph; tasks only reads it, so a reported task keeps the status it has there. Prune applies only on review branches, with conditional writes and receipts.";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
@@ -176,6 +176,10 @@ pub fn verify(record: &Record) -> Result<()> {
 }
 pub fn validate_source(source: &Manifest) -> Result<()> {
     source.validate(crate::config::policy(), now_ms(), DEFAULT_MAX_AGE_HOURS)?;
+    validate_observations(source)
+}
+
+fn validate_observations(source: &Manifest) -> Result<()> {
     if !source.inventory.errors.is_empty() {
         return Err("source scan is incomplete".into());
     }
@@ -332,7 +336,17 @@ pub fn validate_import(
 
 pub fn dispatch(args: &[String]) -> Option<Result<u8>> {
     let operation = args.first()?;
-    if !["expand", "extract", "build", "prepare", "prune", "tasks"].contains(&operation.as_str()) {
+    if ![
+        "expand",
+        "extract",
+        "build",
+        "prepare",
+        "verify-history",
+        "prune",
+        "tasks",
+    ]
+    .contains(&operation.as_str())
+    {
         return None;
     }
     Some(run(operation, &args[1..]))
@@ -352,6 +366,8 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
             "--manifest",
             "--output",
             "--ocr-root",
+            "--history",
+            "--index-sha256",
             "--branch",
             "--delivery",
             "--report",
@@ -382,6 +398,7 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
             "--retry-metadata",
         ],
         "build" => &["--output"],
+        "verify-history" => &["--history", "--index-sha256", "--output"],
         "prepare" => &["--delivery", "--manifest", "--output", "--ocr-root"],
         "prune" => &[
             "--delivery",
@@ -432,6 +449,13 @@ fn run(operation: &str, args: &[String]) -> Result<u8> {
             )?;
         }
         "build" => batch::build(&required("--output")?, None)?,
+        "verify-history" => delivery::verify_history(
+            &required("--history")?,
+            values
+                .get("--index-sha256")
+                .ok_or("missing --index-sha256")?,
+            &required("--output")?,
+        )?,
         "prepare" => {
             let output = required("--output")?;
             if output.exists() {

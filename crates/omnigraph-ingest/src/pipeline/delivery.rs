@@ -82,12 +82,15 @@ impl Delivery {
     }
 
     pub fn copy_extraction(&self, r: &Record, destination: &Path) -> Result<()> {
-        let path = self
-            .root
-            .join("previous/extracted")
-            .join(format!("{}.json", r.hash()));
-        let bytes = fs::read(path)?;
-        if self.index.extractions.get(r.hash()) != Some(&digest(&bytes)) {
+        self.index
+            .copy_extraction(&self.root.join("previous"), r.hash(), destination)
+    }
+}
+
+impl Index {
+    fn copy_extraction(&self, dir: &Path, hash: &str, destination: &Path) -> Result<()> {
+        let bytes = fs::read(dir.join("extracted").join(format!("{hash}.json")))?;
+        if self.extractions.get(hash) != Some(&digest(&bytes)) {
             return Err("stored extraction digest mismatch".into());
         }
         write_bytes(destination, &bytes)
@@ -119,4 +122,80 @@ pub fn verified_path(record: &Record, delivery: Option<&Delivery>) -> Result<Opt
     }
     verify(&local)?;
     Ok(Some(local.file.path))
+}
+
+/// Reconstruct comparison rows exclusively from a pinned, completed run.
+/// No live file reads, scan timestamp changes or import manifest are allowed.
+pub(super) fn verify_history(history: &Path, expected_digest: &str, output: &Path) -> Result<()> {
+    if output.exists() {
+        return Err("verify-history requires a new output directory".into());
+    }
+    let bytes = fs::read(history.join("index.json"))?;
+    if digest(&bytes) != expected_digest {
+        return Err("stored index digest mismatch".into());
+    }
+    let index: Index = serde_json::from_slice(&bytes)?;
+    let scan: super::Manifest = read_json(&history.join("scan.json"))?;
+    scan.validate_inventory(crate::config::policy(), super::now_ms())?;
+    super::validate_observations(&scan)?;
+    let mut physical: BTreeMap<_, _> = scan.files.iter().map(|f| (&f.path, f)).collect();
+    let mut sources = BTreeMap::new();
+    for record in &index.files {
+        let hash = record
+            .file
+            .content_hash
+            .as_deref()
+            .ok_or("missing stored hash")?;
+        let key = record
+            .file
+            .slug
+            .as_deref()
+            .ok_or("missing stored identity")?;
+        if hash.len() != 64
+            || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+            || key != format!("file:{}:{hash}", digest(logical_name(record).as_bytes()))
+            || sources.insert(key, hash).is_some()
+        {
+            return Err("invalid or duplicate stored source".into());
+        }
+        if record.origin.is_none() {
+            let original = physical
+                .remove(&record.file.path)
+                .ok_or("unexpected stored source")?;
+            if serde_json::to_value(original)? != serde_json::to_value(&record.file)? {
+                return Err("stored scan differs from verified index".into());
+            }
+        }
+    }
+    if !physical.is_empty() || sources.is_empty() {
+        return Err("incomplete stored inventory".into());
+    }
+    let mut copied = std::collections::BTreeSet::new();
+    for record in &index.files {
+        let canonical = record
+            .canonical_slug
+            .as_deref()
+            .ok_or("missing canonical source")?;
+        if sources.get(canonical) != Some(&record.hash()) {
+            return Err("invalid stored canonical source".into());
+        }
+        if copied.insert(record.hash()) {
+            index.copy_extraction(
+                history,
+                record.hash(),
+                &output
+                    .join("extracted")
+                    .join(format!("{}.json", record.hash())),
+            )?;
+        }
+    }
+    if copied.len() != index.extractions.len() {
+        return Err("unexpected stored extractions".into());
+    }
+    super::batch::write_comparison(
+        output,
+        &index.files,
+        &super::timestamp(scan.scan_finished_at_unix_ms)?,
+        true,
+    )
 }
