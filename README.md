@@ -299,6 +299,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 To release, set the new `version` in the root `Cargo.toml`, commit, and push a matching tag such as `v0.3.0`. The release workflow tests, builds both packages for every platform and publishes them with checksums.
 
+If the Apple silicon runner pool is busy, start the Release workflow manually
+and choose `macos-26-intel`. It builds the same arm64 target, checks the
+architecture and signature and uploads artifacts only. Before using these
+artifacts for a release, verify that the source and build inputs match the
+tag and compare the archive checksums.
+
 ## License
 
 [MIT](LICENSE)
@@ -339,4 +345,4 @@ containers and builds Markdown tasks from sanitized extracted text. Preserve
 the full verified source set for cleanup. Never use a partial scan to prune.
 Discard temporary originals and expanded copies after verification.
 
-The shared policy, workflow configuration support, historical checks, incremental delivery, delta and review commands, tests and documentation were curated with AI assistance from OpenAI.
+The shared policy, workflow configuration support, historical checks, incremental delivery, delta and review commands, release workflow fallback, tests and documentation were curated with AI assistance from OpenAI.

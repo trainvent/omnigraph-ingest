@@ -5,6 +5,14 @@ on:
     tags: ["v*"]
   # A manual run checks and builds everything but publishes nothing.
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: Build host for the Apple silicon package
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-26-intel
 
 permissions:
   contents: write
@@ -35,7 +43,7 @@ jobs:
             os: ubuntu-latest
             rustflags: -C linker=rust-lld
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: ${{ inputs.macos_runner || 'macos-latest' }}
             rustflags: ""
     runs-on: ${{ matrix.os }}
     steps:
@@ -44,6 +52,14 @@ jobs:
       - run: cargo build --release --locked --workspace --target ${{ matrix.target }}
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
+      - name: Verify the cross-compiled Apple silicon executables
+        if: matrix.os == 'macos-26-intel'
+        run: |
+          for package in omnigraph-ingest omnigraph-ingest-server; do
+            binary="target/${{ matrix.target }}/release/$package"
+            lipo -verify_arch arm64 "$binary"
+            codesign --verify "$binary"
+          done
       - name: Package
         run: |
           mkdir dist
