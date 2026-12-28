@@ -57,7 +57,7 @@ jobs:
         run: |
           for package in omnigraph-ingest omnigraph-ingest-server; do
             binary="target/${{ matrix.target }}/release/$package"
-            lipo -verify_arch arm64 "$binary"
+            lipo "$binary" -verify_arch arm64
             codesign --verify "$binary"
           done
       - name: Package
